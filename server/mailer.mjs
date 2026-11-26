@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { createGmailSender, loadServiceAccount } from "./gmail-api.mjs";
 import { getDeliveryMethod, defaultDeliveryMethod } from "./delivery.mjs";
 import { getCountryName } from "../src/data/countries.js";
 
@@ -16,9 +17,11 @@ const {
   ZEPTOMAIL_TOKEN,
   ZEPTOMAIL_API_URL,
   MAIL_FROM,
+  GMAIL_USER,
+  GMAIL_SERVICE_ACCOUNT_KEY,
 } = process.env;
 console.log(
-  `SMTP config: host=${SMTP_HOST}, port=${SMTP_PORT}, user=${SMTP_USER}, pass=${SMTP_PASS ? "***" : "(not set)"}, secure=${SMTP_SECURE}, from=${SMTP_FROM}, support=${SUPPORT_EMAIL}, orders=${ORDERS_EMAIL}, admin=${ADMIN_EMAIL}, zeptomail=${ZEPTOMAIL_TOKEN ? "on" : "off"}`,
+  `SMTP config: host=${SMTP_HOST}, port=${SMTP_PORT}, user=${SMTP_USER}, pass=${SMTP_PASS ? "***" : "(not set)"}, secure=${SMTP_SECURE}, from=${SMTP_FROM}, support=${SUPPORT_EMAIL}, orders=${ORDERS_EMAIL}, admin=${ADMIN_EMAIL}, zeptomail=${ZEPTOMAIL_TOKEN ? "on" : "off"}, gmail=${GMAIL_USER && GMAIL_SERVICE_ACCOUNT_KEY ? `on (${GMAIL_USER})` : "off"}`,
 );
 // Every HTML email below interpolates user-supplied text (account name, gift
 // card sender/recipient name, personal message, contact-form fields) directly
@@ -42,14 +45,27 @@ export function escapeHtml(value) {
   );
 }
 
-// Two ways to send, same templates either way:
+// Three ways to send, same templates every way, first configured one wins:
+//   - Gmail API (Google Workspace) over HTTPS when GMAIL_USER and
+//     GMAIL_SERVICE_ACCOUNT_KEY are set — see server/gmail-api.mjs. Works on
+//     DigitalOcean, which blocks outgoing SMTP ports (465/587).
 //   - ZeptoMail (Zoho's transactional email API) over HTTPS when
-//     ZEPTOMAIL_TOKEN is set. This is the production path: DigitalOcean
-//     blocks outgoing SMTP ports (465/587), but HTTPS on 443 is never blocked.
-//   - Zoho Mail SMTP otherwise (e.g. local development).
-const useZeptoMail = Boolean(ZEPTOMAIL_TOKEN);
+//     ZEPTOMAIL_TOKEN is set.
+//   - SMTP otherwise (e.g. local development).
+let gmail = null;
+let gmailSetupError = "";
+if (GMAIL_USER && GMAIL_SERVICE_ACCOUNT_KEY) {
+  try {
+    gmail = createGmailSender({ user: GMAIL_USER.trim(), serviceAccount: loadServiceAccount(GMAIL_SERVICE_ACCOUNT_KEY) });
+  } catch (error) {
+    gmailSetupError = error.message;
+    console.error(`[mail] Gmail API is set up but can't be used: ${gmailSetupError}`);
+  }
+}
+const useGmail = Boolean(gmail);
+const useZeptoMail = !useGmail && Boolean(ZEPTOMAIL_TOKEN);
 const smtpConfigured = Boolean(SMTP_HOST && SMTP_PORT && SMTP_USER && SMTP_PASS);
-const isConfigured = useZeptoMail || smtpConfigured;
+const isConfigured = useGmail || useZeptoMail || smtpConfigured;
 // .eu matches this store's Zoho EU account (smtp.zoho.eu); override for
 // another Zoho data center (e.g. https://api.zeptomail.com/v1.1/email).
 const ZEPTO_URL = ZEPTOMAIL_API_URL || "https://api.zeptomail.eu/v1.1/email";
@@ -67,6 +83,12 @@ const ZEPTO_AUTH = useZeptoMail
 // an email never arrived. Never includes any credential value — only
 // presence/absence — so this is safe to log or return from an API.
 export function describeSmtpConfig() {
+  if (gmailSetupError) {
+    return { status: "partial", message: `Gmail API (GMAIL_USER / GMAIL_SERVICE_ACCOUNT_KEY) is set but can't be used: ${gmailSetupError}.` };
+  }
+  if (useGmail) {
+    return { status: "configured", message: `Sending via Gmail API (Google Workspace) over HTTPS as ${GMAIL_USER}.` };
+  }
   if (useZeptoMail) {
     return { status: "configured", message: `Sending via ZeptoMail API over HTTPS (${new URL(ZEPTO_URL).host}).` };
   }
@@ -114,7 +136,7 @@ function createSmtpTransport({ port, secure }) {
   });
 }
 
-const primarySmtp = smtpConfigured && !useZeptoMail
+const primarySmtp = smtpConfigured && !useZeptoMail && !useGmail
   ? {
       port: Number(SMTP_PORT),
       // Explicit SMTP_SECURE wins when set (Zoho: 465/true). Falls back to the
@@ -159,6 +181,8 @@ export function getActiveSmtpPort() {
 // for a one-off manual check (see scripts/verify-smtp.mjs) or a startup log,
 // never a request handler; the App Password never leaves this process.
 export async function verifySmtpConnection() {
+  if (gmailSetupError) return { ok: false, reason: "gmail-setup", message: gmailSetupError };
+  if (useGmail) return verifyGmail();
   if (useZeptoMail) return verifyZeptoMail();
   if (!transporter) return { ok: false, reason: "unconfigured" };
   try {
@@ -195,7 +219,7 @@ function extractEmail(fromHeader) {
   const match = String(fromHeader || "").match(/<([^>]+)>/);
   return (match ? match[1] : fromHeader || "").trim();
 }
-const legacyFallbackEmail = extractEmail(SMTP_FROM) || MAIL_FROM || SMTP_USER;
+const legacyFallbackEmail = extractEmail(SMTP_FROM) || MAIL_FROM || (useGmail ? GMAIL_USER : "") || SMTP_USER;
 
 export const EMAIL_SENDERS = {
   support: {
@@ -293,7 +317,35 @@ async function verifyZeptoMail() {
   }
 }
 
+// Gmail sends as GMAIL_USER; a From address that isn't one of that
+// mailbox's "Send mail as" aliases is replaced by GMAIL_USER by Gmail itself
+// (the mail still goes out — never refused like Zoho's SMTP).
+async function sendViaGmail(mail, label) {
+  const to = parseAddress(mail.to).address || String(mail.to);
+  try {
+    const result = await gmail.send(mail);
+    console.log(`[mail] ${label} → ${to} accepted by Gmail API (id=${result.id})`);
+    return { sent: true, messageId: result.id, response: "Gmail API accepted", from: mail.from, provider: "gmail" };
+  } catch (error) {
+    const message = error.name === "TimeoutError" ? "Gmail API timed out" : error.message;
+    console.error(`[mail] ${label} → ${to} FAILED (Gmail API): ${message}`);
+    return { sent: false, reason: "send-failed", error: message };
+  }
+}
+
+// Signs in to Google without sending anything — proves the key, the
+// domain-wide delegation and GMAIL_USER are all right.
+async function verifyGmail() {
+  try {
+    await gmail.getAccessToken();
+    return { ok: true, port: "HTTPS API", note: `Gmail API sign-in OK for ${GMAIL_USER}` };
+  } catch (error) {
+    return { ok: false, reason: "auth-failed", message: error.name === "TimeoutError" ? "Google sign-in timed out" : error.message };
+  }
+}
+
 async function deliver(mail, label) {
+  if (useGmail) return sendViaGmail(mail, label);
   if (useZeptoMail) return sendViaZeptoMail(mail, label);
   if (!transporter) return { sent: false, reason: "unconfigured", error: "SMTP is not configured." };
   const attempt = async (message) => {
@@ -958,7 +1010,7 @@ export async function sendOrderConfirmationEmail({ order, subjectPrefix = "" }) 
     console.log(
       "--------------------------------------------------------------",
     );
-    return { sent: false, reason: "unconfigured", error: "Email is not configured: set ZEPTOMAIL_TOKEN (production) or SMTP_HOST/PORT/USER/PASS." };
+    return { sent: false, reason: "unconfigured", error: "Email is not configured: set GMAIL_USER + GMAIL_SERVICE_ACCOUNT_KEY (Google Workspace), ZEPTOMAIL_TOKEN, or SMTP_HOST/PORT/USER/PASS." };
   }
 
   // The order is already committed by the time this runs — deliver() never
@@ -1177,7 +1229,7 @@ function qrBlock({ pdfUrl, pdfQrImageUrl, qrImageUrl }) {
 }
 
 export async function sendFiscalReceiptEmail(args) {
-  if (!isConfigured) return { sent: false, reason: "unconfigured", error: "Email is not configured: set ZEPTOMAIL_TOKEN (production) or SMTP_HOST/PORT/USER/PASS." };
+  if (!isConfigured) return { sent: false, reason: "unconfigured", error: "Email is not configured: set GMAIL_USER + GMAIL_SERVICE_ACCOUNT_KEY (Google Workspace), ZEPTOMAIL_TOKEN, or SMTP_HOST/PORT/USER/PASS." };
   let mail;
   try {
     mail = buildFiscalReceiptEmail(args);

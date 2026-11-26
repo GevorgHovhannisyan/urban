@@ -51,5 +51,10 @@ KEYSTORE_PASSWORD.txt
 *HDM_INTEGRATION*
 *HDM_PRIVATE*
 
+# Google service account key for the Gmail API (server/gmail-api.mjs) —
+# belongs on the server only (/etc/urban-phoenix/google/), never in git.
+*service-account*.json
+google-mail-key*.json
+
 # Local backups of .env (contain secrets) — never commit
 .env.bak*

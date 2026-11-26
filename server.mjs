@@ -52,10 +52,12 @@ console.log(`SMTP: ${describeSmtpConfig().message}`);
 // Electronic cash register (ՀԴՄ): names/presence only, never the passphrase.
 console.log(`HDM: ${describeHdmConfig().message}`);
 // Production runs on DigitalOcean, which blocks outgoing SMTP (465/587), so
-// order confirmations only work there through ZeptoMail (HTTPS).
-if (process.env.NODE_ENV === "production" && !process.env.ZEPTOMAIL_TOKEN) {
+// email only works there over HTTPS: the Gmail API or ZeptoMail.
+const httpsMailConfigured =
+  Boolean(process.env.GMAIL_USER && process.env.GMAIL_SERVICE_ACCOUNT_KEY) || Boolean(process.env.ZEPTOMAIL_TOKEN);
+if (process.env.NODE_ENV === "production" && !httpsMailConfigured) {
   console.warn(
-    "WARNING: ZEPTOMAIL_TOKEN is not set — on this server SMTP ports are blocked, so order confirmation emails will FAIL. Set ZEPTOMAIL_TOKEN in .env (see .env.example).",
+    "WARNING: neither the Gmail API (GMAIL_USER + GMAIL_SERVICE_ACCOUNT_KEY) nor ZEPTOMAIL_TOKEN is set — on this server SMTP ports are blocked, so emails will FAIL. See .env.example.",
   );
 }
 
