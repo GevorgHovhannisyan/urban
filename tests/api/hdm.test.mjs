@@ -379,17 +379,17 @@ test('receipt access: secret link or owning customer only; admin sees the status
   assert.equal(row.fiscalReceipt.requestJson, undefined);
 });
 
-test('cash on delivery orders and HDM switched off create no receipt task', async () => {
-  const cod = await fetch(`${BASE}/api/orders`, {
+test('cash on delivery is rejected (no order, no receipt task) and HDM switched off creates no receipt task', async () => {
+  const codRes = await fetch(`${BASE}/api/orders`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       paymentMethod: 'cash_on_delivery',
       customer: { firstName: 'QA', lastName: 'COD', email: EMAIL, phone: '123', country: 'AM', city: 'Yerevan', postalCode: '0001', address: '1 St' },
       items: [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 1 }],
     }),
-  }).then((r) => r.json());
-  const codOrder = await server.db.prepare('SELECT id FROM orders WHERE orderNumber = ?').get(cod.orderNumber);
-  assert.equal(await taskFor(codOrder.id), undefined);
+  });
+  assert.equal(codRes.status, 400);
+  assert.match((await codRes.json()).error, /no longer available/);
 
   process.env.HDM_ENABLED = 'false';
   try {
@@ -498,7 +498,9 @@ test('accounting report: paid online vs receipts issued, every mismatch listed',
   assert.ok(summary.problems >= 1);
   assert.ok(summary.paidOnline.count >= summary.receiptsIssued.count);
   assert.equal(summary.differenceAmd, Math.round((summary.paidOnline.amountAmd - summary.receiptsIssued.amountAmd) * 100) / 100);
-  assert.ok(summary.cashOnDelivery.count >= 1, 'COD orders counted separately');
+  // New Cash on Delivery orders can no longer be created; orders placed before it was
+  // discontinued are still reported on their own line.
+  assert.equal(typeof summary.cashOnDelivery.count, 'number', 'historical COD orders still counted separately');
   assert.equal((await fetch(`${BASE}/api/admin/hdm/report?from=bad&to=${today}`, { headers: { authorization: `Bearer ${adminToken}` } })).status, 400);
   assert.equal((await fetch(`${BASE}/api/admin/hdm/report?from=${today}&to=${today}`)).status, 401);
   await server.db.prepare(`UPDATE hdm_receipts SET status = 'failed' WHERE orderId = ?`).run(lost.order.id);

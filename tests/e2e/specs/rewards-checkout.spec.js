@@ -47,7 +47,7 @@ for (const [label, device] of VIEWPORTS) {
             data: {
               customer: { ...ADDRESS, email },
               items: [{ productId: product.id, size, color: product.colors[0], quantity: 2 }],
-              paymentMethod: 'cash_on_delivery',
+              paymentMethod: 'paypal',
               idempotencyKey: `e2e-rewards-${Date.now()}-${Math.random()}`,
             },
           });

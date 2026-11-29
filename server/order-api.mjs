@@ -226,15 +226,15 @@ function successBody(row) {
   };
 }
 
-// 'cash_on_delivery' is a real, permanent, production payment method (not a
-// dev-only/test flag) — see createOrder() below for how it's committed.
-// 'idram' is a real online payment (server/payment/idramService.mjs) and is
-// rejected by createOrder(). paypal/telcell remain manual/unconnected
-// placeholders pending a real integration (not offered in the checkout UI). A legacy client sending the
-// old, retired 'cash' value is rejected by validateOrderDraft() below, same
-// as any other invalid value — 'cash_on_delivery' is a distinct value from
-// that retired one.
-const ALLOWED_PAYMENT_METHODS = new Set(['card', 'cash_on_delivery', 'paypal', 'idram', 'telcell']);
+// Payment methods accepted for NEW orders. Card (ArCa/Stripe) and Idram are
+// the real online payments (server/payment/); 'idram' is still rejected by
+// createOrder() (only Idram's signed confirmation may create it). paypal/telcell
+// remain manual/unconnected placeholders (not offered in the checkout UI).
+// Cash on Delivery ('cash_on_delivery', and the older 'cash') is discontinued:
+// new orders with it are rejected below. Existing COD orders stay valid and
+// keep displaying/processing normally (admin, emails, HDM receipts).
+const ALLOWED_PAYMENT_METHODS = new Set(['card', 'paypal', 'idram', 'telcell']);
+const DISCONTINUED_PAYMENT_METHODS = new Set(['cash_on_delivery', 'cash']);
 // Re-exported for backward compatibility (server/app.mjs's /api/config, the
 // frontend's live client-side preview) — the real value now lives in
 // server/delivery.mjs, the single centralized source of delivery pricing.
@@ -256,6 +256,7 @@ export async function validateOrderDraft(payload = {}) {
   if (itemsResult.error) return { error: itemsResult.error };
 
   const paymentMethod = clean(payload.paymentMethod, 30);
+  if (DISCONTINUED_PAYMENT_METHODS.has(paymentMethod)) return { error: 'Cash on delivery is no longer available. Please pay by card or Idram.' };
   if (!ALLOWED_PAYMENT_METHODS.has(paymentMethod)) return { error: 'Please select a valid payment method.' };
 
   const subtotal = itemsResult.value.reduce((sum, item) => sum + item.lineTotal, 0);
@@ -625,27 +626,20 @@ export async function createOrder(payload = {}) {
   }
 
   // A limited-edition serial is only ever taken by a completed purchase:
-  // card (ArCa/Stripe) and Idram claim it once the payment is verified, and
-  // Cash on Delivery once the order is actually placed. Every other method
-  // on this endpoint creates an UNPAID "payment_pending" order, which would
-  // otherwise lock the serial for everyone else without anyone paying.
-  if (draft.paymentMethod !== 'cash_on_delivery' && draft.items.some((item) => item.isLimitedEdition)) {
-    return { status: 400, body: { error: 'Limited edition pieces can only be bought by card, Idram or cash on delivery.' } };
+  // card (ArCa/Stripe) and Idram claim it once the payment is verified. Every
+  // method on this endpoint creates an UNPAID "payment_pending" order, which
+  // would otherwise lock the serial for everyone else without anyone paying.
+  if (draft.items.some((item) => item.isLimitedEdition)) {
+    return { status: 400, body: { error: 'Limited edition pieces can only be bought by card or Idram.' } };
   }
 
-  // Cash on Delivery is a real, immediate order — there is no online payment
-  // step to wait for, so it confirms right away (same as a Stripe order
-  // confirms once the webhook verifies payment). paymentStatus stays
-  // 'not_charged' either way: no money has actually changed hands yet for a
-  // COD order, which is exactly what that status means — it must never be
-  // set to 'paid' here (see updateOrderStatus() for when an admin later
-  // marks it paid on physical delivery). Every other remaining payment
-  // method (paypal/idram/telcell) is still an unconnected manual placeholder
-  // and stays 'payment_pending' until an admin manually confirms it came
-  // through.
-  const isCashOnDelivery = draft.paymentMethod === 'cash_on_delivery';
+  // The remaining methods on this direct endpoint (paypal/telcell) are
+  // unconnected manual placeholders: the order stays 'payment_pending' and
+  // 'not_charged' until an admin manually confirms the payment came through.
+  // (Cash on Delivery, which used to confirm immediately here, is discontinued
+  // and rejected by validateOrderDraft().)
   return commitOrder(draft, {
-    status: isCashOnDelivery ? 'confirmed' : 'payment_pending',
+    status: 'payment_pending',
     paymentStatus: 'not_charged',
     idempotencyKey,
   });

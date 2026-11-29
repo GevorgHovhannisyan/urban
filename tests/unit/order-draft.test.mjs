@@ -120,14 +120,22 @@ test('an invalid payment method is rejected', async () => {
   assert.ok(result.error);
 });
 
-test('14/15. cash on delivery has been removed — a legacy "cash" payment method is rejected, same as any other invalid value', async () => {
-  const result = await validateOrderDraft({
+test('14/15. cash on delivery is discontinued — both "cash_on_delivery" and the legacy "cash" are rejected', async () => {
+  for (const paymentMethod of ['cash_on_delivery', 'cash']) {
+    const result = await validateOrderDraft({
+      customer: baseCustomer('Armenia'),
+      items: [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 1 }],
+      paymentMethod,
+    });
+    assert.ok(result.error, `a request with paymentMethod: "${paymentMethod}" must be rejected, not silently accepted`);
+    assert.match(result.error, /no longer available/i);
+  }
+  const card = await validateOrderDraft({
     customer: baseCustomer('Armenia'),
     items: [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 1 }],
-    paymentMethod: 'cash',
+    paymentMethod: 'card',
   });
-  assert.ok(result.error, 'a request with paymentMethod: "cash" must be rejected, not silently accepted');
-  assert.match(result.error, /valid payment method/i);
+  assert.equal(card.error, undefined, 'card orders are still accepted');
 });
 
 test('an unavailable size/color combination is rejected', async () => {

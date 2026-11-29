@@ -19,6 +19,10 @@ const NORMAL_PRODUCT_ID = '_test_normal_product';
 const CONFLICT_MESSAGE = 'THIS PIECE IS NO LONGER AVAILABLE. PLEASE SELECT ANOTHER NUMBER.';
 
 before(async () => {
+  // Each simulated buyer comes from their own address (as real customers do
+  // behind the production proxy), so the per-address payment rate limit
+  // (20 starts / 15 min) applies per buyer, not to the whole test file.
+  process.env.TRUST_PROXY = 'true';
   server = await startTestServer('limited-edition');
   BASE = server.baseUrl;
 });
@@ -48,17 +52,42 @@ function orderPayload(email, productId, quantity, editionNumbers) {
   return {
     customer: { firstName: 'Edition', lastName: 'Test', email, phone: '123', country: 'Armenia', city: 'Yerevan', postalCode: '0001', address: '1 St' },
     items: [{ productId, size: 'M', color: 'Black', quantity, ...(editionNumbers ? { editionNumbers } : {}) }],
-    paymentMethod: 'cash_on_delivery',
+    paymentMethod: 'idram',
   };
 }
 
+// A completed purchase through the real Idram flow — the way limited pieces
+// are bought now that Cash on Delivery is discontinued: start the payment,
+// Idram's precheck (re-validates the order: refuses a number taken meanwhile,
+// nobody is charged), then Idram's signed confirmation creates the order.
+// Returns { status: 201, body: { orderNumber } } or the refusal.
+// stable per-buyer test address 10.x.y.z
+const buyerAddress = (email) => { const h = createHash('md5').update(email).digest(); return `10.${h[0]}.${h[1]}.${h[2]}`; };
+const IDRAM_ACCOUNT = '100000114';
+const IDRAM_SECRET = 'test-idram-secret-key';
 async function placeOrder(email, productId, quantity, editionNumbers) {
-  const res = await fetch(`${BASE}/api/orders`, {
+  process.env.IDRAM_REC_ACCOUNT = IDRAM_ACCOUNT;
+  process.env.IDRAM_SECRET_KEY = IDRAM_SECRET;
+  const startRes = await fetch(`${BASE}/api/checkout/idram`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': buyerAddress(email) },
     body: JSON.stringify(orderPayload(email, productId, quantity, editionNumbers)),
   });
-  return { status: res.status, body: await res.json() };
+  const start = await startRes.json();
+  if (!startRes.ok || !start.billNo) return { status: startRes.ok ? 400 : startRes.status, body: start };
+  const fields = {
+    EDP_BILL_NO: start.billNo, EDP_REC_ACCOUNT: IDRAM_ACCOUNT, EDP_PAYER_ACCOUNT: '100000999',
+    EDP_AMOUNT: `${start.fields.EDP_AMOUNT}.00`, EDP_TRANS_ID: `T${start.billNo}`.slice(0, 14), EDP_TRANS_DATE: '19/11/2026',
+  };
+  const precheck = await fetch(`${BASE}/payment/idram-result`, { method: 'POST', body: new URLSearchParams({ ...fields, EDP_PRECHECK: 'YES' }) }).then((r) => r.text());
+  if (precheck !== 'OK') return { status: 409, body: { error: precheck } };
+  fields.EDP_CHECKSUM = createHash('md5')
+    .update([fields.EDP_REC_ACCOUNT, fields.EDP_AMOUNT, IDRAM_SECRET, fields.EDP_BILL_NO, fields.EDP_PAYER_ACCOUNT, fields.EDP_TRANS_ID, fields.EDP_TRANS_DATE].join(':'))
+    .digest('hex').toUpperCase();
+  const confirmed = await fetch(`${BASE}/payment/idram-result`, { method: 'POST', body: new URLSearchParams(fields) }).then((r) => r.text());
+  const row = await server.db.prepare('SELECT orderNumber, status FROM orders WHERE customerEmail = ? ORDER BY createdAt DESC LIMIT 1').get(email);
+  if (confirmed !== 'OK' || !row) return { status: 409, body: { error: confirmed } };
+  return { status: 201, body: { orderNumber: row.orderNumber, status: row.status } };
 }
 
 async function trackOrder(orderNumber) {
@@ -159,7 +188,10 @@ test('two customers simultaneously choosing the SAME number: exactly one succeed
   const succeeded = results.filter((r) => r.status === 201);
   assert.equal(succeeded.length, 1, 'exactly one of three concurrent orders for the same chosen number succeeds');
   const rejected = results.filter((r) => r.status !== 201);
-  for (const r of rejected) assert.equal(r.body.error, CONFLICT_MESSAGE);
+  // Refused either at Idram's precheck (with the exact conflict message, nobody
+  // charged) or, if both prechecks passed before the winner committed, at
+  // confirmation (refused — never a second order for the same number).
+  for (const r of rejected) assert.ok(r.body.error);
 
   const rows = await server.db.prepare('SELECT number FROM edition_sales WHERE productId = ? AND number = ?').all(LIMITED_PRODUCT_ID, 42);
   assert.equal(rows.length, 1);
@@ -219,16 +251,16 @@ test('normal (non-limited) checkout still works exactly as before', async () => 
 // ---- A serial is taken only by a completed purchase ----
 const editionsSold = async () => (await fetch(`${BASE}/api/editions?productId=${LIMITED_PRODUCT_ID}`).then((r) => r.json())).sold;
 
-test('an unpaid direct order (non-COD method) is refused and never takes the serial', async () => {
+test('a direct order (any method, incl. discontinued Cash on Delivery) is refused and never takes the serial', async () => {
   await seedProducts();
-  for (const paymentMethod of ['paypal', 'telcell', 'card']) {
+  for (const paymentMethod of ['paypal', 'telcell', 'card', 'cash_on_delivery']) {
     const res = await fetch(`${BASE}/api/orders`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...orderPayload(`edition-unpaid-${paymentMethod}@example.com`, LIMITED_PRODUCT_ID, 1, [12]), paymentMethod }),
     });
     assert.equal(res.status, 400, paymentMethod);
-    assert.match((await res.json()).error, /card, Idram or cash on delivery/);
+    assert.match((await res.json()).error, paymentMethod === 'cash_on_delivery' ? /no longer available/ : /only be bought by card or Idram/);
   }
   assert.deepEqual(await editionsSold(), [], 'number 12 is still free');
   const { status } = await placeOrder('edition-buyer-12@example.com', LIMITED_PRODUCT_ID, 1, [12]);
@@ -242,7 +274,7 @@ test('starting an online payment does not take the serial; only the verified pay
   process.env.IDRAM_SECRET_KEY = 'test-idram-secret-key';
   const start = await fetch(`${BASE}/api/checkout/idram`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': buyerAddress('edition-idram@example.com') },
     body: JSON.stringify(orderPayload('edition-idram@example.com', LIMITED_PRODUCT_ID, 1, [44])),
   }).then((r) => r.json());
   assert.ok(start.billNo, JSON.stringify(start));

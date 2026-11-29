@@ -30,7 +30,7 @@ const balance = async () => (await server.db.prepare('SELECT loyaltyPoints FROM 
 const setBalance = (points) => server.db.prepare('UPDATE customers SET loyaltyPoints = ? WHERE id = ?').run(points, customer.id);
 const orderRow = (id) => server.db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
 
-async function placeOrder({ paymentMethod = 'cash_on_delivery', items, useLoyaltyPoints = false, token = customer.token, promoCode } = {}) {
+async function placeOrder({ paymentMethod = 'paypal', items, useLoyaltyPoints = false, token = customer.token, promoCode } = {}) {
   const res = await fetch(`${BASE}/api/orders`, json('POST', {
     customer: ADDRESS,
     items: items || [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 1 }],
@@ -130,8 +130,11 @@ test('EARN: shipping does not earn points (international order with a delivery f
   assert.equal(pointsEarnedForOrder(draft.value), Math.floor(draft.value.subtotal), 'points come from products only, never shipping');
 });
 
-test('EARN: cash on delivery earns nothing while unpaid, shows as pending, and earns exactly once when marked Paid', async () => {
-  const order = await placeOrder({ paymentMethod: 'cash_on_delivery' });
+test('EARN: an existing cash on delivery order (placed before COD was discontinued) earns nothing while unpaid, shows as pending, and earns exactly once when marked Paid', async () => {
+  // New COD orders are rejected; simulate one placed before that change.
+  const placed = await placeOrder({ paymentMethod: 'paypal' });
+  await server.db.prepare(`UPDATE orders SET paymentMethod = 'cash_on_delivery', status = 'confirmed' WHERE id = ?`).run(placed.id);
+  const order = await orderRow(placed.id);
   assert.equal(order.status, 'confirmed');
   assert.equal(order.paymentStatus, 'not_charged');
   assert.equal(order.loyaltyPointsGranted, 0, 'an unpaid order must not grant points');

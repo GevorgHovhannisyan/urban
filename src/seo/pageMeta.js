@@ -36,7 +36,7 @@ export const PAGE_META = {
   campaign: { name: 'Campaign 001', description: 'Campaign 001 — Freedom To Become: a study of movement, pressure and self-definition, following people through the city without asking permission to belong.' },
   shipping: { name: 'Shipping Policy', description: 'Urban Phoenix shipping policy: delivery across Armenia by HayPost, door to door in the USA and to CDEK branches in Russia, with delivery times and rates.' },
   refund: { name: 'Refund Policy', description: 'Urban Phoenix refund policy: return eligible items within 14 days of delivery, item condition requirements, damaged or wrong orders, and how refunds are issued.' },
-  cancellation: { name: 'Order Cancellation Policy', description: 'How to cancel an Urban Phoenix order: free cancellation within 24 hours before dispatch, cancellations in transit, cash on delivery orders and how refunds work.' },
+  cancellation: { name: 'Order Cancellation Policy', description: 'How to cancel an Urban Phoenix order: free cancellation within 24 hours before dispatch, cancellations in transit and how refunds work.' },
   terms: { name: 'Terms of Service', description: 'The Urban Phoenix terms of service covering limited-edition products, orders, pricing and payments in AMD, shipping, returns, size selection and liability.' },
   privacy: { name: 'Privacy Policy', description: 'How Urban Phoenix collects, uses, stores and protects your personal data, which cookies we use, who we share data with, and your rights, incl. account deletion.' },
   cookies: { name: 'Cookie Preferences', description: 'Manage your cookie preferences on Urban Phoenix. See which essential cookies keep your bag, language and currency working and which optional ones you control.' },

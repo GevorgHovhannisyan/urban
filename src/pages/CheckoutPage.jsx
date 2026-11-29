@@ -30,14 +30,13 @@ const initialForm = {
   paymentMethod: 'card',
 };
 
-// Card, Idram and Cash on Delivery are the real payment methods. Card is
+// Card and Idram are the payment methods (Cash on Delivery was discontinued
+// and is rejected by the server). Card is
 // paid on ArCa's own payment page when the server reports ArCa configured
 // (/api/config arcaConfigured), otherwise through the embedded Stripe form.
 // Idram is only listed once the server reports it configured.
 // PayPal/Telcell remain unconnected placeholders server-side and are
-// intentionally not offered here. Cash on Delivery never claims to be paid
-// (see order-api.mjs's createOrder, which always commits it with
-// paymentStatus 'not_charged').
+// intentionally not offered here.
 const paymentMethods = [
   { value: 'card', label: 'Visa / Mastercard / ArCa', description: 'Pay securely — your card details are entered directly below and never touch our servers.', icon: (
     <span className="flex gap-1">
@@ -47,7 +46,6 @@ const paymentMethods = [
     </span>
   ) },
   { value: 'idram', label: 'Idram', description: "You'll be redirected to Idram to pay securely with your Idram wallet.", icon: <PaymentBadge name="idram" /> },
-  { value: 'cash_on_delivery', label: 'Cash on Delivery', description: 'Pay when your order is delivered.', icon: null },
 ];
 const ARCA_CARD_DESCRIPTION = "You'll be redirected to ArCa's secure payment page to pay by card.";
 
@@ -56,7 +54,6 @@ const ARCA_CARD_DESCRIPTION = "You'll be redirected to ArCa's secure payment pag
 const PAYMENT_METHOD_DISPLAY_LABELS = {
   card: 'Card',
   idram: 'Idram',
-  cash_on_delivery: 'Cash on Delivery',
 };
 
 // Redirect-based payments (Idram wallet, ArCa card page). Before the browser
@@ -140,8 +137,7 @@ export default function CheckoutPage() {
   // Card is an online payment method that depends on Stripe actually being
   // configured — surfaced clearly up front rather than only after a
   // customer fills in the whole form and submits, and only ever affects the
-  // "card" option (Cash on Delivery never needs a payment provider at all,
-  // see order-api.mjs's createOrder). `null` = not checked yet (render
+  // "card" option. `null` = not checked yet (render
   // nothing conclusive), true/false once /api/config has answered.
   const [stripeConfigured, setStripeConfigured] = useState(null);
   const [idramConfigured, setIdramConfigured] = useState(false);
@@ -162,12 +158,11 @@ export default function CheckoutPage() {
         setStripeConfigured(Boolean(data.stripeConfigured));
         setIdramConfigured(Boolean(data.idramConfigured));
         setArcaConfigured(Boolean(data.arcaConfigured));
-        // Card can't actually be used yet — default to the one payment
-        // method that always works, rather than leaving the customer
-        // stuck on a selection they can't complete. Only switches the
-        // untouched default, never overrides an explicit choice.
-        if (!data.stripeConfigured && !data.arcaConfigured) {
-          setForm((prev) => (prev.paymentMethod === 'card' ? { ...prev, paymentMethod: 'cash_on_delivery' } : prev));
+        // Card can't actually be used yet — switch the untouched default to
+        // Idram when it is available, rather than leaving the customer on a
+        // selection they can't complete. Never overrides an explicit choice.
+        if (!data.stripeConfigured && !data.arcaConfigured && data.idramConfigured) {
+          setForm((prev) => (prev.paymentMethod === 'card' ? { ...prev, paymentMethod: 'idram' } : prev));
         }
       })
       .catch(() => { if (!cancelled) setStripeConfigured(false); });
@@ -906,14 +901,14 @@ export default function CheckoutPage() {
           </div>
         )}
 
-        {/* Only relevant while "card" is selected — Cash on Delivery is
-            always available regardless of Stripe's configuration state. Told
-            up front, not discovered only after filling in the whole form —
-            and the submit button below is disabled for the same reason, so
-            this can't be missed and clicked through anyway. */}
+        {/* Only relevant while "card" is selected. Told up front, not
+            discovered only after filling in the whole form — and the submit
+            button below is disabled for the same reason. */}
         {form.paymentMethod === 'card' && cardUnavailable && (
           <div className="checkout-error mb-8" role="alert">
-            Online card payment isn't available right now. Please select Cash on Delivery, or check back shortly.
+            {idramConfigured
+              ? "Online card payment isn't available right now. Please pay with Idram, or check back shortly."
+              : "Online card payment isn't available right now. Please check back shortly."}
           </div>
         )}
 

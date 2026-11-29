@@ -41,12 +41,10 @@ after(async () => {
 
 // paypal/idram/telcell are unconnected manual placeholders — a direct order
 // with one of these creates a 'payment_pending' order (see server/order-api.mjs's
-// createOrder), never an immediately-'confirmed' order. Cash on Delivery
-// ('cash_on_delivery') is the one exception: it's a real, permanent payment
-// method that confirms immediately (see the dedicated tests further down) —
-// tests below that need a genuinely 'confirmed', PAID order (loyalty
-// granting) still go through the real Stripe webhook flow, since Cash on
-// Delivery is deliberately never marked 'paid'.
+// createOrder), never an immediately-'confirmed' order. Cash on Delivery is
+// discontinued and rejected (see the dedicated tests further down) — tests
+// that need a genuinely 'confirmed', PAID order (loyalty granting) go
+// through the real Stripe webhook flow.
 const orderPayload = (idempotencyKey, overrides = {}) => ({
   customer: { firstName: 'QA', lastName: 'Lifecycle', email: EMAIL, phone: '123', country: 'Armenia', city: 'Yerevan', postalCode: '0001', address: '1 St' },
   items: [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 1 }],
@@ -280,40 +278,37 @@ test('cancelling a confirmed order reverts the loyalty points it granted (regres
   assert.equal(customerAfterCancel.loyaltyPoints, 0, 'cancelling the order should claw back the loyalty points it granted');
 });
 
-test('14. Cash on Delivery is offered in the checkout UI\'s payment method list (source-level check)', async () => {
+test('14. Cash on Delivery is no longer offered in the checkout UI\'s payment method list (source-level check)', async () => {
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../../src/pages/CheckoutPage.jsx', import.meta.url), 'utf8');
-  assert.match(source, /value:\s*'cash_on_delivery'/, 'the paymentMethods list must offer a real Cash on Delivery option');
-  assert.match(source, /label:\s*'Cash on Delivery'/, 'the Cash on Delivery option must be clearly labeled');
+  assert.doesNotMatch(source, /value:\s*'cash_on_delivery'/, 'the paymentMethods list must not offer Cash on Delivery');
+  assert.doesNotMatch(source, /paymentMethod:\s*'cash_on_delivery'/, 'the checkout must never switch to Cash on Delivery');
 });
 
-test('15. a legacy client request with the retired paymentMethod: "cash" is rejected by the API (only "cash_on_delivery" is a valid value)', async () => {
+test('15. a legacy client request with the retired paymentMethod: "cash" is rejected by the API', async () => {
   const res = await postOrder(orderPayload(`qa-cod-rejected-${Date.now()}`, { paymentMethod: 'cash' }));
   assert.equal(res.status, 400);
   const body = await res.json();
-  assert.match(body.error, /valid payment method/i);
+  assert.match(body.error, /no longer available/i);
 
   const row = await server.db.prepare("SELECT COUNT(*) c FROM orders WHERE customerEmail = ? AND createdAt > DATE_SUB(NOW(), INTERVAL 1 MINUTE)").get(EMAIL);
   assert.equal(row.c, 0, 'a rejected legacy "cash" attempt must not create any order');
 });
 
-test('16. Cash on Delivery: a real order confirms immediately, is never marked paid, and grants no loyalty points until actually paid', async () => {
-  const res = await postOrder(orderPayload(`qa-cod-${Date.now()}`, { paymentMethod: 'cash_on_delivery' }));
-  assert.equal(res.status, 201);
+test('16. Cash on Delivery is disabled on the backend: a new COD order is rejected and nothing is created', async () => {
+  const key = `qa-cod-${Date.now()}`;
+  const res = await postOrder(orderPayload(key, { paymentMethod: 'cash_on_delivery' }));
+  assert.equal(res.status, 400);
   const body = await res.json();
-  assert.equal(body.status, 'confirmed', 'a Cash on Delivery order confirms immediately — there is no online payment step to wait for');
-  assert.equal(body.paymentStatus, 'not_charged', 'Cash on Delivery must never be marked paid — no money has changed hands yet');
-
-  const row = await server.db.prepare('SELECT * FROM orders WHERE orderNumber = ?').get(body.orderNumber);
-  assert.equal(row.paymentMethod, 'cash_on_delivery');
-  assert.equal(row.status, 'confirmed');
-  assert.equal(row.paymentStatus, 'not_charged');
+  assert.equal(body.error, 'Cash on delivery is no longer available. Please pay by card or Idram.');
+  const row = await server.db.prepare('SELECT COUNT(*) c FROM orders WHERE idempotencyKey = ?').get(key);
+  assert.equal(Number(row.c), 0, 'a rejected Cash on Delivery attempt must not create any order');
 });
 
-test('17. Cash on Delivery: server-side price/stock/delivery are authoritative, exactly like every other payment method', async () => {
+test('17. direct orders: server-side price/stock/delivery are authoritative, whatever the client sends', async () => {
   await server.db.prepare('UPDATE products SET stock = ? WHERE id = ?').run(server.jsonStock({ 'M|Black': 1 }), PRODUCT_ID);
-  const res = await postOrder(orderPayload(`qa-cod-authoritative-${Date.now()}`, {
-    paymentMethod: 'cash_on_delivery',
+  const res = await postOrder(orderPayload(`qa-direct-authoritative-${Date.now()}`, {
+    paymentMethod: 'paypal',
     items: [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 1, unitPrice: 0.01, price: 0.01 }],
     subtotal: 0.01,
     total: 0.01,
@@ -322,8 +317,8 @@ test('17. Cash on Delivery: server-side price/stock/delivery are authoritative, 
   const body = await res.json();
   assert.equal(body.subtotal, 100, 'the real server-side product price (100) must be used, never a client-supplied one');
 
-  const tooMany = await postOrder(orderPayload(`qa-cod-stock-${Date.now()}`, { paymentMethod: 'cash_on_delivery', items: [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 5 }] }));
-  assert.equal(tooMany.status, 400, 'Cash on Delivery must respect real stock the same as any other payment method');
+  const tooMany = await postOrder(orderPayload(`qa-direct-stock-${Date.now()}`, { paymentMethod: 'paypal', items: [{ productId: PRODUCT_ID, size: 'M', color: 'Black', quantity: 5 }] }));
+  assert.equal(tooMany.status, 400, 'real stock is respected for every payment method');
   await server.db.prepare('UPDATE products SET stock = ? WHERE id = ?').run(server.jsonStock({}), PRODUCT_ID);
 });
 
