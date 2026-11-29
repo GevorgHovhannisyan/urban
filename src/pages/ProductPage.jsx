@@ -617,6 +617,15 @@ export default function ProductPage({ product }) {
                     <StarRating rating={review.rating}/>
                   </div>
                   <p className="text-sm font-body font-light text-muted leading-relaxed">{review.body}</p>
+                  {review.photos?.length > 0 && (
+                    <div className="review-photos mt-4">
+                      {review.photos.map((photo, index) => (
+                        <a key={photo.id} href={photo.url} target="_blank" rel="noopener noreferrer" aria-label={`Open photo ${index + 1}`}>
+                          <img src={photo.url} alt={`Photo from ${review.author}'s review`} className="review-photo" loading="lazy" decoding="async" />
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </ScrollReveal>))}
             {reviewsLoading && Array.from({ length: 2 }).map((_, i) => (

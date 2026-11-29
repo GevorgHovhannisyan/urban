@@ -29,7 +29,9 @@ import {
   listAllReviews,
   moderateReview,
   deleteReview,
+  reviewPhotoAccess,
 } from "./review-api.mjs";
+import { parseReviewPhotos, reviewPhotoPath } from "./review-photos.mjs";
 import {
   listEditions,
   listAllEditionSales,
@@ -378,21 +380,55 @@ export function createApp({ allowFraming = false } = {}) {
     );
     res.status(result.status).json(result.body);
   });
-  publicApi.post("/reviews", writeLimiter, async (req, res) => {
+  // Reviews accept JSON or multipart (with up to 4 photos, field "photos").
+  // Sign-in is checked BEFORE any upload is read, so anonymous visitors can't upload.
+  publicApi.post("/reviews", writeLimiter, (req, res) => {
     const customer = requireCustomer(req, res);
     if (!customer) return; // response already sent
-    const result = await createReview(req.body, customer);
-    res.status(result.status).json(result.body);
+    parseReviewPhotos(req, res, async () => {
+      try {
+        const result = await createReview(req.body || {}, customer, req.files || []);
+        res.status(result.status).json(result.body);
+      } catch (error) {
+        console.error("Review submission failed:", error);
+        res.status(500).json({ error: "Your comment could not be submitted." });
+      }
+    });
   });
-  publicApi.put("/reviews/:id", writeLimiter, async (req, res) => {
+  publicApi.put("/reviews/:id", writeLimiter, (req, res) => {
     const customer = requireCustomer(req, res);
     if (!customer) return; // response already sent
-    const result = await updateOwnReview(
-      req.params.id,
-      req.body || {},
-      customer,
-    );
-    res.status(result.status).json(result.body);
+    parseReviewPhotos(req, res, async () => {
+      try {
+        const result = await updateOwnReview(req.params.id, req.body || {}, customer, req.files || []);
+        res.status(result.status).json(result.body);
+      } catch (error) {
+        console.error("Review update failed:", error);
+        res.status(500).json({ error: "Your review could not be updated." });
+      }
+    });
+  });
+  // Review photos: public only once the review is published; before that only
+  // the admin and the review's author can load them (Authorization header).
+  publicApi.get("/reviews/photos/:file", async (req, res) => {
+    const header = req.headers.authorization || "";
+    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+    let isAdmin = false;
+    let customerId = null;
+    if (token) {
+      try {
+        const payload = jwt.verify(token, JWT_SECRET);
+        if (payload.role === "admin") isAdmin = true;
+        else if (payload.role === "customer") customerId = payload.sub;
+      } catch { /* invalid token = anonymous */ }
+    }
+    const access = await reviewPhotoAccess(req.params.file, { isAdmin, customerId });
+    if (!access.allowed) return res.status(404).json({ error: "Not found." });
+    res.setHeader("Cache-Control", access.isPublic ? "public, max-age=600" : "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.type("image/jpeg").sendFile(reviewPhotoPath(req.params.file), (err) => {
+      if (err && !res.headersSent) res.status(404).json({ error: "Not found." });
+    });
   });
   publicApi.delete("/reviews/:id", writeLimiter, async (req, res) => {
     const customer = requireCustomer(req, res);

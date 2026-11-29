@@ -3,9 +3,11 @@ import { useAdminAuth } from '../context/AdminAuthContext';
 import { useToast } from '../context/ToastContext';
 import AdminLayout, { Badge, Button } from '../components/AdminLayout';
 import { ConfirmModal } from '../components/Modal';
+import ReviewPhotoImage from '../../components/ReviewPhotoImage';
 
 export default function AdminReviews({ onNavigate }) {
-  const { adminFetch } = useAdminAuth();
+  const { adminFetch, token } = useAdminAuth();
+  const [lightbox, setLightbox] = useState(null); // data: URL of the photo shown large
   const toast = useToast();
   const [reviews, setReviews] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -74,16 +76,42 @@ export default function AdminReviews({ onNavigate }) {
                   <td className="px-4 py-3 font-mono text-white/40 whitespace-nowrap">{r.productId}</td>
                   <td className="px-4 py-3 whitespace-nowrap">{r.author}<div className="text-white/40 text-xs">{r.email}</div></td>
                   <td className="px-4 py-3 whitespace-nowrap">{'★'.repeat(r.rating)}{'☆'.repeat(5 - r.rating)}</td>
-                  <td className="px-4 py-3 max-w-md">{r.body}</td>
+                  <td className="px-4 py-3 max-w-md">
+                    {r.body}
+                    {r.photos?.length > 0 && (
+                      <div className="flex flex-wrap gap-2 mt-3" aria-label={`${r.photos.length} photo(s)`}>
+                        {r.photos.map((photo, i) => (
+                          <div key={photo.id} className="w-16 h-16">
+                            {/* private until published: loaded with the admin token */}
+                            <ReviewPhotoImage url={photo.url} token={token} alt={`Review photo ${i + 1}`} onClick={setLightbox} />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-4 py-3"><Badge tone={r.status === 'published' ? 'success' : r.status === 'pending' ? 'warn' : 'neutral'}>{r.status}</Badge></td>
                   <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                    <Button variant="secondary" onClick={() => toggle(r)}>{r.status === 'published' ? 'Hide' : 'Publish'}</Button>
+                    <Button variant={r.status === 'published' ? 'secondary' : 'primary'} onClick={() => toggle(r)}>{r.status === 'published' ? 'Hide' : 'Publish'}</Button>
                     <Button variant="danger" onClick={() => setDeleteTarget(r)}>Delete</Button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {lightbox && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Review photo"
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-6 cursor-zoom-out"
+          onClick={() => setLightbox(null)}
+          onKeyDown={(e) => e.key === 'Escape' && setLightbox(null)}
+          tabIndex={-1}
+        >
+          <img src={lightbox} alt="Review photo" className="max-w-full max-h-full object-contain" />
         </div>
       )}
 

@@ -1,8 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import Icon from './Icon';
+import ReviewPhotoImage from './ReviewPhotoImage';
 
 const initialForm = { rating: 5, body: '' };
+
+// Same limits the server enforces (server/review-photos.mjs) — checked here
+// only to give instant feedback; the server is the real check.
+const MAX_PHOTOS = 4;
+const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const readAsDataUrl = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = reject;
+  reader.readAsDataURL(file);
+});
 
 // Gate block reused for both "sign in" and "purchase required" states —
 // same visual language (.review-login-gate), just different copy and an
@@ -31,6 +44,9 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
   const [submitting, setSubmitting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // Selected photos: { key, file, preview } for new ones, { key, existing: photo } for already attached ones.
+  const [photos, setPhotos] = useState([]);
+  const fileInput = useRef(null);
 
   const loadEligibility = () => {
     setEligLoading(true);
@@ -45,6 +61,7 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
   useEffect(() => {
     loadEligibility();
     setForm(initialForm);
+    setPhotos([]);
     setEditing(false);
     setStatus({ type: '', message: '' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -56,9 +73,35 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
     setStatus({ type: '', message: '' });
   };
 
+  // Add chosen files after checking type / size / count (instant feedback; the server checks again).
+  const addPhotos = async (event) => {
+    const chosen = Array.from(event.target.files || []);
+    event.target.value = ''; // allow choosing the same file again after removing it
+    if (!chosen.length) return;
+    const room = MAX_PHOTOS - photos.length;
+    let message = '';
+    const ok = [];
+    for (const file of chosen) {
+      if (!PHOTO_TYPES.includes(file.type)) { message = 'Photos must be JPEG, PNG or WEBP images.'; continue; }
+      if (file.size > MAX_PHOTO_BYTES) { message = 'Each photo must be 8 MB or smaller.'; continue; }
+      if (ok.length >= room) { message = 'You can attach up to 4 photos.'; continue; }
+      ok.push(file);
+    }
+    const added = await Promise.all(ok.map(async (file) => ({
+      key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2)}`,
+      file,
+      preview: await readAsDataUrl(file),
+    })));
+    setPhotos((current) => [...current, ...added].slice(0, MAX_PHOTOS));
+    setStatus(message ? { type: 'error', message } : { type: '', message: '' });
+  };
+
+  const removePhoto = (key) => setPhotos((current) => current.filter((photo) => photo.key !== key));
+
   const startEdit = () => {
     const existing = eligibility?.review;
     setForm({ rating: existing?.rating || 5, body: existing?.body || '' });
+    setPhotos((existing?.photos || []).map((photo) => ({ key: photo.id, existing: photo })));
     setEditing(true);
     setStatus({ type: '', message: '' });
   };
@@ -82,15 +125,23 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
     const isEditing = editing && eligibility?.review;
     setSubmitting(true);
     try {
+      // Multipart so the photos travel with the review (browser sets the Content-Type boundary).
+      const payload = new FormData();
+      payload.append('productId', productId);
+      payload.append('rating', String(form.rating));
+      payload.append('body', body);
+      if (isEditing) payload.append('keepPhotos', JSON.stringify(photos.filter((p) => p.existing).map((p) => p.existing.id)));
+      photos.filter((p) => p.file).forEach((p) => payload.append('photos', p.file, p.file.name));
       const response = await fetch(isEditing ? `/api/reviews/${eligibility.review.id}` : '/api/reviews', {
         method: isEditing ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.sessionToken}` },
-        body: JSON.stringify({ productId, rating: form.rating, body }),
+        headers: { Authorization: `Bearer ${user.sessionToken}` },
+        body: payload,
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Your comment could not be submitted.');
 
       setForm(initialForm);
+      setPhotos([]);
       setEditing(false);
       // Reviews are moderated: new and edited reviews appear on the site only after an admin publishes them.
       setStatus({
@@ -173,6 +224,13 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
           </p>
         )}
         <p className="text-sm font-body font-light text-muted leading-relaxed mb-5">{review.body}</p>
+        {review.photos?.length > 0 && (
+          <div className="review-photos review-photos--own" aria-label="Your photos">
+            {review.photos.map((photo) => (
+              <ReviewPhotoImage key={photo.id} url={photo.url} token={user?.sessionToken} alt="Your review photo" />
+            ))}
+          </div>
+        )}
         {status.message && (
           <p className={`product-review-form__status is-${status.type}`} role="status">{status.message}</p>
         )}
@@ -216,6 +274,49 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
         <textarea name="body" value={form.body} onChange={update} rows="5" maxLength="800" />
       </label>
 
+      <div className="review-photo-picker">
+        <div className="review-photo-picker__row">
+          <button
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            disabled={photos.length >= MAX_PHOTOS || submitting}
+            className="inline-flex items-center justify-center gap-2 w-full sm:w-auto min-h-[48px] border border-border px-6 py-3 text-[11px] font-mono uppercase tracking-widest text-fg hover:bg-fg/5 hover:border-accent disabled:opacity-50"
+          >
+            <Icon name="camera" size={16} strokeWidth={1.6} aria-hidden="true" />
+            Add photos
+          </button>
+          <span className="review-photo-picker__hint">Up to 4 photos · JPEG, PNG or WEBP · max 8 MB each</span>
+        </div>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          multiple
+          hidden
+          onChange={addPhotos}
+        />
+        {photos.length > 0 && (
+          <ul className="review-photos review-photos--picker" aria-label="Selected photos">
+            {photos.map((photo, index) => (
+              <li key={photo.key} className="review-photo-picker__item">
+                {photo.preview
+                  ? <img src={photo.preview} alt={`Selected photo ${index + 1}`} className="review-photo" />
+                  : <ReviewPhotoImage url={photo.existing.url} token={user?.sessionToken} alt={`Attached photo ${index + 1}`} />}
+                <button
+                  type="button"
+                  className="review-photo-picker__remove"
+                  onClick={() => removePhoto(photo.key)}
+                  aria-label="Remove photo"
+                  title="Remove photo"
+                >
+                  <Icon name="close" size={14} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
       {status.message && (
         <p className={`product-review-form__status is-${status.type}`} role="status">
           {status.message}
@@ -234,7 +335,7 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
         {editing && (
           <button
             type="button"
-            onClick={() => { setEditing(false); setForm(initialForm); setStatus({ type: '', message: '' }); }}
+            onClick={() => { setEditing(false); setForm(initialForm); setPhotos([]); setStatus({ type: '', message: '' }); }}
             className="product-review-own__action"
           >
             Cancel

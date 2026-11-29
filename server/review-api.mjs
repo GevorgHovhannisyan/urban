@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { all, get, run, fromJson } from './db.mjs';
 import { getProduct } from './products-api.mjs';
 import { findQualifyingOrderId } from './order-api.mjs';
+import { saveReviewPhotos, deleteReviewPhotos, isReviewPhotoName, MAX_REVIEW_PHOTOS } from './review-photos.mjs';
+
+// Stored photo list (reviews.photos JSON) -> [{ file, width, height }]
+const photoList = (row) => fromJson(row?.photos, []).filter((p) => isReviewPhotoName(p?.file));
 
 const clean = (value, max = 800) => String(value ?? '').trim().slice(0, max);
 
@@ -56,6 +60,8 @@ function serialize(row, { includeEmail = false, orderItemsMap = new Map() } = {}
     pieceNumbers,
     pieceEditionTotal,
     status: row.status,
+    // Served by GET /api/reviews/photos/:file — public only once the review is published.
+    photos: photoList(row).map((p) => ({ id: p.file, url: `/api/reviews/photos/${p.file}`, width: p.width, height: p.height })),
   };
   if (includeEmail) base.email = row.email;
   return base;
@@ -98,7 +104,7 @@ export async function getReviewEligibility(customer, productId) {
   return { status: 200, body: { canReview: true, reason: 'eligible' } };
 }
 
-export async function createReview(payload = {}, customer) {
+export async function createReview(payload = {}, customer, files = []) {
   const productId = clean(payload.productId, 50);
   const body = clean(payload.body, 800);
   const rating = Number(payload.rating);
@@ -136,18 +142,23 @@ export async function createReview(payload = {}, customer) {
     return { status: 403, body: { error: 'Only customers who purchased this product can leave a review.' } };
   }
 
+  if (files.length > MAX_REVIEW_PHOTOS) return { status: 400, body: { error: `You can attach up to ${MAX_REVIEW_PHOTOS} photos.` } };
+  const uploaded = await saveReviewPhotos(files);
+  if (uploaded.error) return { status: 400, body: { error: uploaded.error } };
+
   const id = randomUUID();
   const createdAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const date = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
   try {
-    // New reviews start as 'pending': visible only in the admin panel until published there.
+    // New reviews (and their photos) start as 'pending': visible only in the admin panel until published there.
     await run(
-      `INSERT INTO reviews (id, productId, userId, orderId, author, email, rating, body, date, createdAt, verified, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending')`,
-      [id, productId, account.id, orderId, author, email, rating, body, date, createdAt]
+      `INSERT INTO reviews (id, productId, userId, orderId, author, email, rating, body, date, createdAt, verified, status, photos)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)`,
+      [id, productId, account.id, orderId, author, email, rating, body, date, createdAt, JSON.stringify(uploaded.photos)]
     );
   } catch (error) {
+    await deleteReviewPhotos(uploaded.photos.map((p) => p.file));
     // Race: two requests from the same customer both passed the pre-check
     // above before either committed — the unique index is the real guard,
     // this just turns its rejection into the same clean 409 the pre-check
@@ -169,7 +180,7 @@ export async function createReview(payload = {}, customer) {
 // `customerId`). A mismatch and a nonexistent id are deliberately
 // indistinguishable (404 either way) — same "don't confirm what exists"
 // posture account-api.mjs already uses for another customer's address.
-export async function updateOwnReview(id, payload = {}, customer) {
+export async function updateOwnReview(id, payload = {}, customer, files = []) {
   if (!customer) return { status: 401, body: { error: 'Please sign in.' } };
   const account = await get('SELECT id FROM customers WHERE id = ?', [customer.sub]);
   if (!account) return { status: 401, body: { error: 'Please sign in.' } };
@@ -186,12 +197,29 @@ export async function updateOwnReview(id, payload = {}, customer) {
     return { status: 400, body: { error: 'Rating must be between 1 and 5.' } };
   }
 
+  // Photos: payload.keepPhotos lists the existing photos to keep (omitted = keep all).
+  const current = photoList(existing);
+  let keepIds = current.map((p) => p.file);
+  if (payload.keepPhotos !== undefined) {
+    let wanted = payload.keepPhotos;
+    if (typeof wanted === 'string') { try { wanted = JSON.parse(wanted); } catch { wanted = []; } }
+    const set = new Set(Array.isArray(wanted) ? wanted.map(String) : []);
+    keepIds = keepIds.filter((file) => set.has(file));
+  }
+  if (keepIds.length + files.length > MAX_REVIEW_PHOTOS) {
+    return { status: 400, body: { error: `You can attach up to ${MAX_REVIEW_PHOTOS} photos.` } };
+  }
+  const uploaded = await saveReviewPhotos(files);
+  if (uploaded.error) return { status: 400, body: { error: uploaded.error } };
+  const photos = [...current.filter((p) => keepIds.includes(p.file)), ...uploaded.photos];
+
   const updatedAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
-  // An edited review goes back to 'pending': only text an admin approved is ever public.
+  // An edited review goes back to 'pending': only text and photos an admin approved are ever public.
   await run(
-    "UPDATE reviews SET body = ?, rating = ?, updatedAt = ?, status = 'pending' WHERE id = ?",
-    [body, Number.isInteger(rating) ? rating : existing.rating, updatedAt, reviewId]
+    "UPDATE reviews SET body = ?, rating = ?, updatedAt = ?, status = 'pending', photos = ? WHERE id = ?",
+    [body, Number.isInteger(rating) ? rating : existing.rating, updatedAt, JSON.stringify(photos), reviewId]
   );
+  await deleteReviewPhotos(current.filter((p) => !keepIds.includes(p.file)).map((p) => p.file));
 
   const row = await get('SELECT * FROM reviews WHERE id = ?', [reviewId]);
   const orderItemsMap = await getOrderItemsMap([row.orderId]);
@@ -204,10 +232,11 @@ export async function deleteOwnReview(id, customer) {
   if (!account) return { status: 401, body: { error: 'Please sign in.' } };
 
   const reviewId = clean(id, 80);
-  const existing = await get('SELECT id FROM reviews WHERE id = ? AND userId = ?', [reviewId, account.id]);
+  const existing = await get('SELECT id, photos FROM reviews WHERE id = ? AND userId = ?', [reviewId, account.id]);
   if (!existing) return { status: 404, body: { error: 'Review not found.' } };
 
   await run('DELETE FROM reviews WHERE id = ?', [reviewId]);
+  await deleteReviewPhotos(photoList(existing).map((p) => p.file));
   return { status: 200, body: { deleted: true } };
 }
 
@@ -234,8 +263,21 @@ export async function moderateReview(id, { status }) {
 
 export async function deleteReview(id) {
   const reviewId = clean(id, 80);
-  const existing = await get('SELECT id FROM reviews WHERE id = ?', [reviewId]);
+  const existing = await get('SELECT id, photos FROM reviews WHERE id = ?', [reviewId]);
   if (!existing) return { status: 404, body: { error: 'Review not found.' } };
   await run('DELETE FROM reviews WHERE id = ?', [reviewId]);
+  await deleteReviewPhotos(photoList(existing).map((p) => p.file));
   return { status: 200, body: { deleted: true } };
+}
+
+// Access check for GET /api/reviews/photos/:file. Returns { allowed, isPublic }.
+// A photo of a review that is not published is visible only to the admin and
+// to the customer who wrote the review — never to the public.
+export async function reviewPhotoAccess(file, { isAdmin = false, customerId = null } = {}) {
+  if (!isReviewPhotoName(file)) return { allowed: false };
+  const row = await get('SELECT userId, status, photos FROM reviews WHERE photos LIKE ?', [`%${file}%`]);
+  if (!row || !photoList(row).some((p) => p.file === file)) return { allowed: false };
+  if (row.status === 'published') return { allowed: true, isPublic: true };
+  if (isAdmin || (customerId && row.userId === customerId)) return { allowed: true, isPublic: false };
+  return { allowed: false };
 }

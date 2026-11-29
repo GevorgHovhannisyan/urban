@@ -215,6 +215,7 @@ const SCHEMA_STATEMENTS = [
     updatedAt DATETIME NULL,
     verified TINYINT(1) NOT NULL DEFAULT 0,
     status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    photos TEXT NULL,
     KEY idx_reviews_product_id (productId),
     KEY idx_reviews_user_id (userId),
     UNIQUE KEY uniq_reviews_user_product (userId, productId)
@@ -498,6 +499,8 @@ export function initDb() {
       await ensureColumn("reviews", "userId", "VARCHAR(64) NULL");
       await ensureColumn("reviews", "orderId", "VARCHAR(64) NULL");
       await ensureColumn("reviews", "updatedAt", "DATETIME NULL");
+      // Review photos: JSON list of { file, width, height } (server/review-photos.mjs).
+      await ensureColumn("reviews", "photos", "TEXT NULL");
       // Review moderation: new reviews are 'pending' (admin-only) until published.
       // Existing rows keep their status; this only changes the default for new rows.
       await pool.query("ALTER TABLE reviews ALTER COLUMN status SET DEFAULT 'pending'");
