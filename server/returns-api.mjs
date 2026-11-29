@@ -32,7 +32,7 @@ export async function createReturnRequest(customerEmail, payload = {}) {
   const deliveredOrConfirmed = ['confirmed', 'processing', 'shipped', 'delivered'].includes(order.status);
   if (!deliveredOrConfirmed) return { status: 400, body: { error: 'This order is not eligible for a return yet.' } };
 
-  // 15 days from delivery (src/data/returnPolicy.js — same rule the account page uses).
+  // 14 days from delivery (src/data/returnPolicy.js — same rule the account page uses).
   if (!isReturnWindowOpen(order)) {
     return { status: 400, body: { error: `The ${RETURN_WINDOW_DAYS}-day return window for this order has passed.` } };
   }

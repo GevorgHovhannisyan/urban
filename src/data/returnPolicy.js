@@ -8,7 +8,7 @@
 // Delivered. Orders delivered before that column existed have no date, so
 // they fall back to order date + longest delivery estimate + the return
 // window — never stricter than the real policy.
-export const RETURN_WINDOW_DAYS = 15;
+export const RETURN_WINDOW_DAYS = 14;
 export const MAX_DELIVERY_DAYS = 20;
 
 const RETURNABLE_STATUSES = new Set(['confirmed', 'processing', 'shipped', 'delivered']);

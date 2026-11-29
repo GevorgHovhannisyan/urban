@@ -499,7 +499,7 @@ export default function ProductPage({ product }) {
             {/* USPs */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-6 border-t border-border pt-6 mb-6">
               {[
-            { icon: 'returns', label: 'Free Returns', sub: 'Within 15 days of delivery' },
+            { icon: 'returns', label: 'Free Returns', sub: 'Within 14 days of delivery' },
             // Both shipping zones are always shown — Armenia and international
             // (Urban Phoenix ships only to Armenia, the United States and
             // Russia: SUPPORTED_SHIPPING_COUNTRIES, src/data/countries.js).

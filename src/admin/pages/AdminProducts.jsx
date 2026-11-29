@@ -101,7 +101,7 @@ const EMPTY_PRODUCT = {
   name: '', price: '', compareAtPrice: '', category: '', garmentType: '', subtitle: '', collection: '',
   colors: '', sizes: '', images: [], description: '', materials: '', care: '',
   shipping: 'Yerevan: 3–4 business days. Other regions of Armenia: 7–10 business days. International: 15–20 business days.',
-  returns: 'Returns accepted within 15 days of delivery, subject to our return policy. Items must be unworn with original tags attached.',
+  returns: 'Returns accepted within 14 days of delivery, subject to our return policy. Items must be unworn with original tags attached.',
   isNew: false, isFeatured: false, isLimitedEdition: false, limitedEditionTotal: '', archived: false,
   stock: {}, releaseAt: '', earlyAccessAt: '', membersOnly: false,
   garmentExplorer: EMPTY_GARMENT_EXPLORER,
