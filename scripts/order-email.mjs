@@ -40,7 +40,7 @@ if (!['status', 'preview', 'send', 'resend', 'retry'].includes(command)) usage()
 
 // preview must never send: switch mail off before the mailer module loads.
 if (command === 'preview') {
-  for (const key of ['ZEPTOMAIL_TOKEN', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS']) process.env[key] = '';
+  for (const key of ['GMAIL_USER', 'GMAIL_SERVICE_ACCOUNT_KEY', 'ZEPTOMAIL_TOKEN', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS']) process.env[key] = '';
 }
 
 const mailer = await import('../server/mailer.mjs');
@@ -72,7 +72,7 @@ try {
     console.log(`From (orders) : ${mailer.EMAIL_SENDERS.orders.name} <${mailer.EMAIL_SENDERS.orders.email}>`);
     console.log(`Reply-To      : ${mailer.EMAIL_SENDERS.support.email}`);
     console.log(`PUBLIC_URL    : ${mailer.getPublicUrl()}`);
-    if (process.env.NODE_ENV === 'production' && !process.env.ZEPTOMAIL_TOKEN) console.log('WARNING       : ZEPTOMAIL_TOKEN is not set — SMTP is blocked on DigitalOcean, so sends will fail.');
+    if (process.env.NODE_ENV === 'production' && !process.env.ZEPTOMAIL_TOKEN && !(process.env.GMAIL_USER && process.env.GMAIL_SERVICE_ACCOUNT_KEY)) console.log('WARNING       : neither the Gmail API nor ZEPTOMAIL_TOKEN is set — SMTP is blocked on DigitalOcean, so sends will fail.');
 
     const rows = await all(`SELECT orderNumber, createdAt, status, paymentMethod, paymentStatus, paymentProvider, customerEmail,
       confirmationEmailSentAt, confirmationEmailAttempts, confirmationEmailError FROM orders ORDER BY createdAt DESC LIMIT 20`);

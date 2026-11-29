@@ -97,7 +97,7 @@ log "Deployed $SHORT successfully"
 log "Email check"
 cd "$APP_DIR"
 if [ -f .env ]; then
-  for key in ZEPTOMAIL_TOKEN SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS SUPPORT_EMAIL ORDERS_EMAIL ADMIN_EMAIL PUBLIC_URL; do
+  for key in GMAIL_USER GMAIL_SERVICE_ACCOUNT_KEY ZEPTOMAIL_TOKEN SMTP_HOST SMTP_PORT SMTP_SECURE SMTP_USER SMTP_PASS SUPPORT_EMAIL ORDERS_EMAIL ADMIN_EMAIL PUBLIC_URL; do
     if grep -qE "^${key}=.+" .env; then log "  $key: set"; else log "  $key: MISSING"; fi
   done
   grep -E '^(SMTP_HOST|SMTP_PORT|PUBLIC_URL)=' .env | sed 's/^/[deploy]   /' || true
