@@ -30,6 +30,7 @@ export default function AdminDashboard({ onNavigate }) {
             <StatCard label="Pending Orders" value={overview.pendingOrders} />
             <StatCard label="Active Products" value={overview.productCount} />
             <StatCard label="Published Reviews" value={overview.reviewCount} />
+            <StatCard label="Reviews Awaiting Approval" value={overview.pendingReviewCount ?? 0} />
             <StatCard label="Customers" value={overview.customerCount} />
             <StatCard label="Newsletter Subscribers" value={overview.subscriberCount} />
           </div>

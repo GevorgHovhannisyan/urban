@@ -635,8 +635,11 @@ export default function ProductPage({ product }) {
 
           <ProductReviewForm
             productId={product.id}
-            onCreated={(review) => setCustomerReviews((current) => [review, ...current])}
-            onUpdated={(review) => setCustomerReviews((current) => current.map((r) => (r.id === review.id ? review : r)))}
+            // Only published reviews are public (and counted in the rating); new or edited ones wait for approval.
+            onCreated={(review) => { if (review.status === 'published') setCustomerReviews((current) => [review, ...current]); }}
+            onUpdated={(review) => setCustomerReviews((current) => (review.status === 'published'
+              ? current.map((r) => (r.id === review.id ? review : r))
+              : current.filter((r) => r.id !== review.id)))}
             onDeleted={(id) => setCustomerReviews((current) => current.filter((r) => r.id !== id))}
           />
         </section>

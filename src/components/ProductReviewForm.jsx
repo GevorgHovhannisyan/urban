@@ -92,7 +92,13 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
 
       setForm(initialForm);
       setEditing(false);
-      setStatus({ type: 'success', message: isEditing ? 'Your review has been updated.' : 'Thank you. Your review is now visible.' });
+      // Reviews are moderated: new and edited reviews appear on the site only after an admin publishes them.
+      setStatus({
+        type: 'success',
+        message: isEditing
+          ? 'Your review has been updated and will appear on the site again once it is approved.'
+          : 'Thank you. Your review has been submitted and will appear on the site once it is approved.',
+      });
       if (isEditing) onUpdated?.(data.review); else onCreated?.(data.review);
       loadEligibility();
     } catch (error) {
@@ -159,6 +165,13 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
             Verified Purchase
           </span>
         </div>
+        {review.status !== 'published' && (
+          <p className="product-review-form__status is-info" role="note">
+            {review.status === 'pending'
+              ? 'Awaiting approval. Only you can see this review until it is approved.'
+              : 'This review is not shown on the site.'}
+          </p>
+        )}
         <p className="text-sm font-body font-light text-muted leading-relaxed mb-5">{review.body}</p>
         {status.message && (
           <p className={`product-review-form__status is-${status.type}`} role="status">{status.message}</p>

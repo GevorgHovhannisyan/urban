@@ -921,6 +921,7 @@ export function createApp({ allowFraming = false } = {}) {
       pendingOrders,
       customerCount,
       subscriberCount,
+      pendingReviewCount,
     ] = await Promise.all([
       get("SELECT COUNT(*) c FROM products WHERE archived = 0").then(
         (r) => r.c,
@@ -937,6 +938,7 @@ export function createApp({ allowFraming = false } = {}) {
       ).then((r) => r.c),
       get("SELECT COUNT(*) c FROM customers").then((r) => r.c),
       get("SELECT COUNT(*) c FROM newsletter_subscribers").then((r) => r.c),
+      get("SELECT COUNT(*) c FROM reviews WHERE status = 'pending'").then((r) => r.c),
     ]);
     res.json({
       productCount,
@@ -946,6 +948,7 @@ export function createApp({ allowFraming = false } = {}) {
       pendingOrders,
       customerCount,
       subscriberCount,
+      pendingReviewCount,
     });
   });
 

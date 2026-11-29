@@ -141,9 +141,10 @@ export async function createReview(payload = {}, customer) {
   const date = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
   try {
+    // New reviews start as 'pending': visible only in the admin panel until published there.
     await run(
       `INSERT INTO reviews (id, productId, userId, orderId, author, email, rating, body, date, createdAt, verified, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'published')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending')`,
       [id, productId, account.id, orderId, author, email, rating, body, date, createdAt]
     );
   } catch (error) {
@@ -186,8 +187,9 @@ export async function updateOwnReview(id, payload = {}, customer) {
   }
 
   const updatedAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  // An edited review goes back to 'pending': only text an admin approved is ever public.
   await run(
-    'UPDATE reviews SET body = ?, rating = ?, updatedAt = ? WHERE id = ?',
+    "UPDATE reviews SET body = ?, rating = ?, updatedAt = ?, status = 'pending' WHERE id = ?",
     [body, Number.isInteger(rating) ? rating : existing.rating, updatedAt, reviewId]
   );
 
@@ -210,7 +212,8 @@ export async function deleteOwnReview(id, customer) {
 }
 
 export async function listAllReviews() {
-  const rows = await all('SELECT * FROM reviews ORDER BY createdAt DESC');
+  // Reviews waiting for approval first, then newest first.
+  const rows = await all("SELECT * FROM reviews ORDER BY (status = 'pending') DESC, createdAt DESC");
   const orderItemsMap = await getOrderItemsMap(rows.map((row) => row.orderId));
   return rows.map((row) => serialize(row, { includeEmail: true, orderItemsMap }));
 }
@@ -220,7 +223,8 @@ export async function moderateReview(id, { status }) {
   const existing = await get('SELECT id FROM reviews WHERE id = ?', [reviewId]);
   if (!existing) return { status: 404, body: { error: 'Review not found.' } };
 
-  const allowed = new Set(['published', 'hidden']);
+  // 'published' = visible on the website (and counted in the rating); anything else is admin-only.
+  const allowed = new Set(['published', 'hidden', 'pending']);
   if (!allowed.has(status)) return { status: 400, body: { error: 'Invalid status.' } };
 
   await run('UPDATE reviews SET status = ? WHERE id = ?', [status, reviewId]);

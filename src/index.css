@@ -1946,6 +1946,7 @@ body.size-guide-open .site-header {
 .product-review-form__status { margin: 15px 0 0; font-size: 12px; }
 .product-review-form__status.is-error { color: var(--error); }
 .product-review-form__status.is-success { color: var(--success); }
+.product-review-form__status.is-info { color: var(--warning); margin: 0 0 12px; }
 .product-review-form > button {
   min-width: 190px;
   min-height: 50px;

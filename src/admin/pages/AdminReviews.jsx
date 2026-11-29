@@ -44,7 +44,12 @@ export default function AdminReviews({ onNavigate }) {
   };
 
   return (
-    <AdminLayout section="reviews" onNavigate={onNavigate} title="Reviews" subtitle={`${reviews.length} review(s)`}>
+    <AdminLayout
+      section="reviews"
+      onNavigate={onNavigate}
+      title="Reviews"
+      subtitle={`${reviews.length} review(s) · ${reviews.filter((r) => r.status === 'pending').length} awaiting approval — only published reviews appear on the website`}
+    >
       {loading ? (
         <p className="text-white/40 text-sm">Loading…</p>
       ) : (
@@ -70,7 +75,7 @@ export default function AdminReviews({ onNavigate }) {
                   <td className="px-4 py-3 whitespace-nowrap">{r.author}<div className="text-white/40 text-xs">{r.email}</div></td>
                   <td className="px-4 py-3 whitespace-nowrap">{'★'.repeat(r.rating)}{'☆'.repeat(5 - r.rating)}</td>
                   <td className="px-4 py-3 max-w-md">{r.body}</td>
-                  <td className="px-4 py-3"><Badge tone={r.status === 'published' ? 'success' : 'neutral'}>{r.status}</Badge></td>
+                  <td className="px-4 py-3"><Badge tone={r.status === 'published' ? 'success' : r.status === 'pending' ? 'warn' : 'neutral'}>{r.status}</Badge></td>
                   <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                     <Button variant="secondary" onClick={() => toggle(r)}>{r.status === 'published' ? 'Hide' : 'Publish'}</Button>
                     <Button variant="danger" onClick={() => setDeleteTarget(r)}>Delete</Button>
