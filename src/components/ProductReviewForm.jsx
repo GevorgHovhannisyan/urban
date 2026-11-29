@@ -222,8 +222,13 @@ export default function ProductReviewForm({ productId, onCreated, onUpdated, onD
         </p>
       )}
 
-      <div className="flex gap-4 items-center">
-        <button type="submit" disabled={submitting}>
+      <div className="flex flex-wrap gap-4 items-center mt-5">
+        {/* Site primary button (same as the account pages' Save buttons); full width on phones. */}
+        <button
+          type="submit"
+          disabled={submitting}
+          className="btn-primary w-full sm:w-auto min-h-[48px] px-6 py-3 text-[11px] font-mono uppercase tracking-widest disabled:opacity-50"
+        >
           {submitting ? 'Publishing…' : (editing ? 'Save changes' : 'Publish comment')}
         </button>
         {editing && (
