@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { all, get, run, fromJson } from './db.mjs';
+import { all, get, run, fromJson, withTransaction } from './db.mjs';
 import { getProduct } from './products-api.mjs';
 import { findQualifyingOrderId } from './order-api.mjs';
 import { saveReviewPhotos, deleteReviewPhotos, isReviewPhotoName, MAX_REVIEW_PHOTOS } from './review-photos.mjs';
+import { getAdminAlertRecipients } from './mailer.mjs';
+import { queueEmail, sendSoon } from './notifications.mjs';
 
 // Stored photo list (reviews.photos JSON) -> [{ file, width, height }]
 const photoList = (row) => fromJson(row?.photos, []).filter((p) => isReviewPhotoName(p?.file));
@@ -118,7 +120,8 @@ export async function createReview(payload = {}, customer, files = []) {
   const author = clean(account.name, 60);
   const email = clean(account.email, 120).toLowerCase();
 
-  if (!(await getProduct(productId))) return { status: 404, body: { error: 'Product not found.' } };
+  const product = await getProduct(productId);
+  if (!product) return { status: 404, body: { error: 'Product not found.' } };
   if (!body) return { status: 400, body: { error: 'Please write a comment.' } };
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
     return { status: 400, body: { error: 'Rating must be between 1 and 5.' } };
@@ -150,13 +153,27 @@ export async function createReview(payload = {}, customer, files = []) {
   const createdAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const date = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
+  let emailIds = [];
   try {
-    // New reviews (and their photos) start as 'pending': visible only in the admin panel until published there.
-    await run(
-      `INSERT INTO reviews (id, productId, userId, orderId, author, email, rating, body, date, createdAt, verified, status, photos)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)`,
-      [id, productId, account.id, orderId, author, email, rating, body, date, createdAt, JSON.stringify(uploaded.photos)]
-    );
+    // New reviews (and their photos) start as 'pending': visible only in the
+    // admin panel until published there — so the store gets an email (saved
+    // in the same transaction, sent by server/notifications.mjs).
+    emailIds = await withTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO reviews (id, productId, userId, orderId, author, email, rating, body, date, createdAt, verified, status, photos)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)`,
+        [id, productId, account.id, orderId, author, email, rating, body, date, createdAt, JSON.stringify(uploaded.photos)]
+      );
+      const ids = [];
+      for (const to of getAdminAlertRecipients()) {
+        ids.push(await queueEmail(tx, {
+          kind: 'review.admin',
+          dedupeKey: `review:${id}:admin:${to}`,
+          payload: { to, productName: product.name, rating, body, author, email, photos: uploaded.photos.length },
+        }));
+      }
+      return ids;
+    });
   } catch (error) {
     await deleteReviewPhotos(uploaded.photos.map((p) => p.file));
     // Race: two requests from the same customer both passed the pre-check
@@ -168,6 +185,7 @@ export async function createReview(payload = {}, customer, files = []) {
     }
     throw error;
   }
+  sendSoon(emailIds);
 
   const row = await get('SELECT * FROM reviews WHERE id = ?', [id]);
   const orderItemsMap = await getOrderItemsMap([row.orderId]);

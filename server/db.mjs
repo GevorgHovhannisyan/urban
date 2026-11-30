@@ -450,6 +450,26 @@ const SCHEMA_STATEMENTS = [
     KEY idx_gift_card_transactions_card (giftCardId),
     CONSTRAINT fk_gct_card FOREIGN KEY (giftCardId) REFERENCES gift_cards(id) ON DELETE CASCADE
   ) ENGINE=InnoDB;`,
+
+  // Email outbox (server/notifications.mjs): emails triggered by customer
+  // actions are saved here in the same transaction as the action, then sent
+  // and retried in the background. dedupeKey guarantees one email per event.
+  `CREATE TABLE IF NOT EXISTS email_outbox (
+    id VARCHAR(64) PRIMARY KEY,
+    dedupeKey VARCHAR(191) NOT NULL,
+    kind VARCHAR(64) NOT NULL,
+    recipient VARCHAR(255) NOT NULL DEFAULT '',
+    payload LONGTEXT NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    attempts INT NOT NULL DEFAULT 0,
+    lastError TEXT NULL,
+    nextAttemptAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    lockedUntil DATETIME NULL,
+    sentAt DATETIME NULL,
+    createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_email_outbox_dedupe (dedupeKey),
+    KEY idx_email_outbox_due (status, nextAttemptAt)
+  ) ENGINE=InnoDB;`,
 ];
 
 // Lightweight migration helpers for a database that already existed before
@@ -557,6 +577,9 @@ export function initDb() {
       await ensureColumn("orders", "loyaltyPointsRevoked", "INT NOT NULL DEFAULT 0");
       await ensureColumn("orders", "loyaltyPointsReturned", "TINYINT(1) NOT NULL DEFAULT 0");
       await ensureColumn("return_requests", "pointsReversed", "TINYINT(1) NOT NULL DEFAULT 0");
+      // 'return' (after delivery) or 'cancellation' (before it is shipped) —
+      // both are customer requests handled on the admin Returns page.
+      await ensureColumn("return_requests", "type", "VARCHAR(16) NOT NULL DEFAULT 'return'");
       // Orders cancelled before these columns existed were already reversed.
       await pool.query(
         "UPDATE orders SET loyaltyPointsRevoked = loyaltyPointsGranted, loyaltyPointsReturned = 1 WHERE loyaltyReverted = 1 AND loyaltyPointsRevoked = 0 AND loyaltyPointsReturned = 0",

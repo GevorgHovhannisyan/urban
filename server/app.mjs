@@ -60,6 +60,7 @@ import {
 import { getLoyaltyPoints, pointsValueInDollars } from "./loyalty.mjs";
 import {
   createReturnRequest,
+  createCancellationRequest,
   listMyReturnRequests,
   listAllReturnRequests,
   updateReturnStatus,
@@ -911,6 +912,15 @@ export function createApp({ allowFraming = false } = {}) {
   });
   accountRouter.post("/returns", async (req, res) => {
     const result = await createReturnRequest(
+      req.customer.email,
+      req.body || {},
+    );
+    res.status(result.status).json(result.body);
+  });
+  // Customer asks to cancel an order that hasn't shipped yet. Emails the
+  // store (ADMIN_NOTIFY_EMAILS) and confirms receipt to the customer.
+  accountRouter.post("/cancellation-requests", writeLimiter, async (req, res) => {
+    const result = await createCancellationRequest(
       req.customer.email,
       req.body || {},
     );

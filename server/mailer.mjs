@@ -19,6 +19,7 @@ const {
   MAIL_FROM,
   GMAIL_USER,
   GMAIL_SERVICE_ACCOUNT_KEY,
+  ADMIN_NOTIFY_EMAILS,
 } = process.env;
 console.log(
   `SMTP config: host=${SMTP_HOST}, port=${SMTP_PORT}, user=${SMTP_USER}, pass=${SMTP_PASS ? "***" : "(not set)"}, secure=${SMTP_SECURE}, from=${SMTP_FROM}, support=${SUPPORT_EMAIL}, orders=${ORDERS_EMAIL}, admin=${ADMIN_EMAIL}, zeptomail=${ZEPTOMAIL_TOKEN ? "on" : "off"}, gmail=${GMAIL_USER && GMAIL_SERVICE_ACCOUNT_KEY ? `on (${GMAIL_USER})` : "off"}`,
@@ -1062,11 +1063,12 @@ export async function sendContactNotificationEmail({
     console.log("--------------------------------------------------------------");
     return { sent: false, reason: "unconfigured" };
   }
-  return deliver({
+  const recipients = getAdminAlertRecipients([EMAIL_SENDERS.support.email]);
+  if (!recipients.length) return { sent: false, reason: "no-recipient" };
+  return deliverToEach(recipients, {
     from: formatSender("support"),
-    to: EMAIL_SENDERS.support.email,
     replyTo: email,
-    subject: `[Contact] ${topic} — ${name}`,
+    subject: oneLine(`[Contact] ${topic} — ${name}`),
     text: `New contact form submission\n\nName: ${name}\nEmail: ${email}\nTopic: ${topic}\n\nMessage:\n${message}`,
     html: brandedEmail({
       preheader: `${name}: ${topic}`,
@@ -1340,12 +1342,12 @@ export async function sendAccountDeletedEmail({ to, name }) {
 }
 
 // New-order alert for the store owner — sent right after an order commits,
-// to ORDERS_EMAIL (falls back to ADMIN_EMAIL / SMTP_USER).
+// to ADMIN_NOTIFY_EMAILS (falls back to ORDERS_EMAIL / ADMIN_EMAIL).
 export async function sendAdminNewOrderEmail({ order, toOverride }) {
   if (!isConfigured) return { sent: false, reason: "unconfigured" };
   // toOverride is only used by the admin email test tool.
-  const to = toOverride || ORDERS_EMAIL || ADMIN_EMAIL || SMTP_USER;
-  if (!to) return { sent: false, reason: "no-recipient" };
+  const recipients = toOverride ? [toOverride] : getAdminAlertRecipients();
+  if (!recipients.length) return { sent: false, reason: "no-recipient" };
   const adminUrl = `${getPublicUrl()}/admin`;
   const c = order.customer || {};
   const itemsText = order.items.map((i) => {
@@ -1353,11 +1355,10 @@ export async function sendAdminNewOrderEmail({ order, toOverride }) {
     return `${i.quantity}× ${i.name} (${i.color} / ${i.size})${serials} — ${fmtMoney(i.lineTotal)}`;
   });
   const payment = `${PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod} · ${paymentStatusLabel(order)}`;
-  return deliver({
+  return deliverToEach(recipients, {
     from: formatSender("orders"),
-    to,
     replyTo: c.email || undefined,
-    subject: `New order #${order.orderNumber} — ${fmtMoney(order.total)} — ${c.firstName || ""} ${c.lastName || ""}`.trim(),
+    subject: oneLine(`New order #${order.orderNumber} — ${fmtMoney(order.total)} — ${c.firstName || ""} ${c.lastName || ""}`),
     text: [
       `New order #${order.orderNumber} (${fmtDate(order.createdAt)})`,
       ``,
@@ -1434,4 +1435,398 @@ export async function sendGiftCardPurchaseReceipt({ to, amount, currency = "USD"
       bodyHtml: `${para("Thank you for your purchase.")}${para(`Your <strong style="color:${C.ink};">${escapeHtml(amountLabel)}</strong> Urban Phoenix gift card has been emailed to <strong style="color:${C.ink};">${escapeHtml(who)}</strong>.`)}${para("If they don't see it, ask them to check their spam folder — or reply to this email and we'll resend it.")}`,
     }),
   }, "gift card receipt");
+}
+
+// ---------- Alerts about customer actions ----------
+// Sent through the email outbox (server/notifications.mjs): return and
+// cancellation requests (alert to the store + confirmation to the
+// customer), reviews waiting for approval and payments that need attention.
+
+// Where alerts about customer actions go: new orders, contact form messages,
+// return/cancellation requests, reviews to approve and payment problems.
+// ADMIN_NOTIFY_EMAILS is a comma-separated list. Without it, alerts go where
+// they always did (new orders → ORDERS_EMAIL / ADMIN_EMAIL, contact form →
+// SUPPORT_EMAIL).
+//
+// Use a mailbox that is NOT the one the website sends from (GMAIL_USER) or
+// one of its aliases: Gmail files mail a mailbox sends to itself, or to its
+// own aliases, under Sent only — the alerts would never appear in the inbox.
+function parseEmailList(value) {
+  const seen = new Set();
+  return String(value || "")
+    .split(/[\s,;]+/)
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(part) && !seen.has(part) && seen.add(part));
+}
+
+export function getAdminAlertRecipients(fallback = [ORDERS_EMAIL || ADMIN_EMAIL || GMAIL_USER || SMTP_USER]) {
+  const configured = parseEmailList(ADMIN_NOTIFY_EMAILS);
+  return configured.length ? configured : parseEmailList(fallback.filter(Boolean).join(","));
+}
+
+// Startup log line (server.mjs) — addresses only, never credentials.
+export function describeAdminAlerts() {
+  const recipients = getAdminAlertRecipients();
+  if (!recipients.length) {
+    return { status: "unconfigured", message: "Admin alerts have no recipient — set ADMIN_NOTIFY_EMAILS." };
+  }
+  const source = parseEmailList(ADMIN_NOTIFY_EMAILS).length ? "ADMIN_NOTIFY_EMAILS" : "default address";
+  // With Gmail, every address the site sends FROM is GMAIL_USER or one of its
+  // aliases — an alert sent to one of them lands in Sent, not the inbox.
+  const sendingAddresses = new Set([GMAIL_USER, EMAIL_SENDERS.support.email, EMAIL_SENDERS.orders.email].filter(Boolean).map((e) => e.toLowerCase()));
+  const selfAddressed = useGmail ? recipients.filter((r) => sendingAddresses.has(r)) : [];
+  return {
+    status: selfAddressed.length ? "warning" : "configured",
+    message: `Admin alerts (new orders, return/cancellation requests, reviews to approve, contact form, payment problems) go to ${recipients.join(", ")} (${source}).${selfAddressed.length ? ` WARNING: ${selfAddressed.join(", ")} is also an address the site sends from — Gmail shows such mail only under Sent, not in the inbox. Set ADMIN_NOTIFY_EMAILS to a different mailbox or a Google Group.` : ""}`,
+  };
+}
+
+// One email per recipient: one bad address can't block the others, and every
+// transport (Gmail API, ZeptoMail, SMTP) handles it the same way.
+async function deliverToEach(recipients, mail, label) {
+  const results = [];
+  for (const to of recipients) results.push(await deliver({ ...mail, to }, label));
+  const failed = results.find((result) => !result.sent);
+  return { ...(failed || results[0]), results };
+}
+
+// Subjects/one-line fields from customer input: no line breaks or control
+// characters (header injection), no runs of spaces.
+function oneLine(value) {
+  return String(value ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s{2,}/g, " ").trim();
+}
+
+function fmtYerevanTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.toLocaleString("en-GB", { timeZone: "Asia/Yerevan", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })} (Yerevan)`;
+}
+
+function fmtDuration(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
+}
+
+const REQUEST_ORDER_STATUS_LABELS = {
+  payment_pending: "Payment pending",
+  confirmed: "Confirmed",
+  processing: "Processing",
+  shipped: "Shipped",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+};
+const PROVIDER_LABELS = { arca: "ArCa (card)", idram: "Idram", stripe: "Stripe" };
+const REFUND_PLACES = { arca: "the ArCa bank portal", idram: "your Idram merchant account", stripe: "the Stripe dashboard" };
+
+function simpleItemsHtml(items) {
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid ${C.line};">${(items || [])
+    .map((item) => `
+      <tr>
+        <td style="padding:12px 0;border-bottom:1px solid ${C.line};font-family:${FONT};font-size:14px;line-height:1.5;color:${C.ink};">
+          <strong>${escapeHtml(item.name)}</strong><br />
+          <span style="font-size:12px;color:${C.muted};">${escapeHtml(item.color)} · Size ${escapeHtml(item.size)} · Qty ${Number(item.quantity) || 1}</span>
+        </td>
+        <td align="right" valign="top" style="padding:12px 0;border-bottom:1px solid ${C.line};font-family:${FONT};font-size:14px;font-weight:600;color:${C.ink};white-space:nowrap;">${fmtMoney(item.lineTotal)}</td>
+      </tr>`)
+    .join("")}</table>`;
+}
+
+const itemsText = (items) => (items || []).map((item) => `${Number(item.quantity) || 1}× ${oneLine(item.name)} (${oneLine(item.color)} / ${oneLine(item.size)}) — ${fmtMoney(item.lineTotal)}`);
+
+function quoteHtml(text) {
+  return `<p style="margin:0;white-space:pre-wrap;background:${C.panel};border-left:3px solid ${C.accent};padding:14px 16px;font-family:${FONT};font-size:14px;line-height:1.6;color:${C.ink};">${escapeHtml(text)}</p>`;
+}
+
+function stepsHtml(steps) {
+  return `<ol style="margin:0 0 14px;padding-left:20px;font-family:${FONT};font-size:14px;line-height:1.6;color:${C.text};">${steps.map((step) => `<li style="margin:0 0 8px;">${escapeHtml(step)}</li>`).join("")}</ol>`;
+}
+
+function customerHtml(customer = {}) {
+  const name = oneLine(`${customer.firstName || ""} ${customer.lastName || ""}`);
+  return `<p style="margin:0;font-family:${FONT};font-size:14px;line-height:1.6;color:${C.text};">
+    ${name ? `${escapeHtml(name)}<br />` : ""}
+    ${customer.email ? `<a href="mailto:${escapeHtml(customer.email)}" style="color:${C.accent};text-decoration:none;">${escapeHtml(customer.email)}</a>` : ""}${customer.phone ? `<br />${escapeHtml(customer.phone)}` : ""}
+  </p>`;
+}
+
+// Payload (server/returns-api.mjs's requestEmailPayload): { to, type
+// ('return' | 'cancellation'), orderNumber, orderStatus, orderPlacedAt,
+// requestedAt, paymentMethod, paymentStatus, paymentProvider,
+// providerTransactionId, total, items, reason, customer }.
+export function buildRequestAdminAlertEmail(p = {}) {
+  const cancellation = p.type === "cancellation";
+  const label = cancellation ? "Cancellation request" : "Return request";
+  const customer = p.customer || {};
+  const name = oneLine(`${customer.firstName || ""} ${customer.lastName || ""}`) || oneLine(customer.email) || "A customer";
+  const orderNumber = oneLine(p.orderNumber);
+  const paid = p.paymentStatus === "paid";
+  const providerLabel = PROVIDER_LABELS[p.paymentProvider] || oneLine(p.paymentProvider);
+  const refundPlace = REFUND_PLACES[p.paymentProvider] || "the payment provider";
+  const payment = [PAYMENT_METHOD_LABELS[p.paymentMethod] || oneLine(p.paymentMethod), PAYMENT_STATUS_LABELS[p.paymentStatus] || oneLine(p.paymentStatus), fmtMoney(p.total)].filter(Boolean).join(" · ");
+  const refundReference = paid && p.providerTransactionId ? oneLine(p.providerTransactionId) : "";
+  const sincePlaced = Date.parse(p.requestedAt) - Date.parse(p.orderPlacedAt);
+  const timing = cancellation && Number.isFinite(sincePlaced)
+    ? sincePlaced <= 24 * 3600 * 1000
+      ? `Asked ${fmtDuration(sincePlaced)} after the order was placed — within the free 24-hour cancellation window, as long as the order hasn't been handed to the delivery service.`
+      : `Asked ${fmtDuration(sincePlaced)} after the order was placed — after 24 hours, so under the Cancellation Policy it needs your approval.`
+    : "";
+  const steps = cancellation
+    ? [
+        "If the order hasn't been handed to the delivery service, set it to Cancelled in Admin → Orders — the customer gets the cancellation email automatically.",
+        paid
+          ? `Refund the payment in ${refundPlace}${refundReference ? " (reference above)" : ""}, then set Payment to Refunded in Admin → Orders.`
+          : "Nothing has been charged for this order, so there is nothing to refund.",
+        "Mark this request Approved, Rejected or Refunded in Admin → Returns. If you reject it, reply to this email to tell the customer why.",
+      ]
+    : [
+        "Approve or reject the request in Admin → Returns, and reply to this email with the return instructions — the customer was told not to send anything before that.",
+        `When the items are back and checked, refund them in ${refundPlace}${refundReference ? " (reference above)" : ""}, then mark the request Refunded.`,
+      ];
+  const reason = String(p.reason || "").trim();
+  const adminUrl = `${getPublicUrl()}/admin/returns`;
+
+  const text = [
+    `${label} for order #${orderNumber}`,
+    ``,
+    `Customer: ${name} <${oneLine(customer.email)}>${customer.phone ? ` ${oneLine(customer.phone)}` : ""}`,
+    `Order status: ${REQUEST_ORDER_STATUS_LABELS[p.orderStatus] || oneLine(p.orderStatus)}`,
+    `Payment: ${payment}`,
+    refundReference ? `${providerLabel || "Payment"} reference (for the refund): ${refundReference}` : null,
+    `Placed: ${fmtYerevanTime(p.orderPlacedAt)}`,
+    `Requested: ${fmtYerevanTime(p.requestedAt)}`,
+    timing || null,
+    ``,
+    cancellation ? `Order items:` : `Items to return:`,
+    ...itemsText(p.items),
+    ``,
+    `Reason:`,
+    reason || "(no reason given)",
+    ``,
+    `What to do:`,
+    ...steps.map((step, i) => `${i + 1}. ${step}`),
+    ``,
+    `Review it: ${adminUrl}`,
+    `Reply to this email to write to the customer directly.`,
+  ].filter((line) => line !== null).join("\n");
+
+  const html = brandedEmail({
+    preheader: `${name} — order #${orderNumber}${reason ? `: ${oneLine(reason).slice(0, 80)}` : ""}`,
+    eyebrow: label,
+    heading: cancellation ? `${name} wants to cancel order #${orderNumber}` : `${name} wants to return items from #${orderNumber}`,
+    bodyHtml: `
+      ${infoBox([
+        ["Order", escapeHtml(`#${orderNumber}`)],
+        ["Status", escapeHtml(REQUEST_ORDER_STATUS_LABELS[p.orderStatus] || oneLine(p.orderStatus))],
+        ["Payment", escapeHtml(payment)],
+        ["Placed", escapeHtml(fmtYerevanTime(p.orderPlacedAt))],
+        ["Requested", escapeHtml(fmtYerevanTime(p.requestedAt))],
+      ])}
+      ${timing ? `<p style="margin:14px 0 0;font-family:${FONT};font-size:14px;line-height:1.6;color:${C.ink};font-weight:600;">${escapeHtml(timing)}</p>` : ""}
+      ${refundReference ? `<p style="margin:14px 0 0;font-family:${FONT};font-size:13px;line-height:1.6;color:${C.text};">${escapeHtml(providerLabel || "Payment")} reference for the refund:<br /><span style="font-family:Menlo,Consolas,monospace;font-size:13px;color:${C.ink};">${escapeHtml(refundReference)}</span></p>` : ""}
+      ${sectionTitle(cancellation ? "Order items" : "Items to return")}
+      ${simpleItemsHtml(p.items)}
+      ${sectionTitle("Reason")}
+      ${reason ? quoteHtml(reason) : para(`<span style="color:${C.muted};">No reason given.</span>`)}
+      ${sectionTitle("Customer")}
+      ${customerHtml(customer)}
+      ${sectionTitle("What to do")}
+      ${stepsHtml(steps)}`,
+    cta: { url: adminUrl, label: "Review in admin" },
+    note: "Reply to this email to write to the customer directly.",
+    signoff: false,
+  });
+
+  return { subject: oneLine(`${label} #${orderNumber} — ${name}`), text, html };
+}
+
+export async function sendRequestAdminAlert(p = {}) {
+  if (!isConfigured) return { sent: false, reason: "unconfigured" };
+  if (!p.to) return { sent: false, reason: "no-recipient" };
+  const { subject, text, html } = buildRequestAdminAlertEmail(p);
+  return deliver({ from: formatSender("support"), to: p.to, replyTo: p.customer?.email || undefined, subject, text, html }, `${p.type === "cancellation" ? "cancellation" : "return"} request alert (#${oneLine(p.orderNumber)})`);
+}
+
+// Confirmation to the customer that their request arrived, with what
+// happens next — wording follows the Order Cancellation and Refund policies
+// (src/data/legalPolicies.js). Payload: { to, type, firstName, orderNumber,
+// paid, items, reason }.
+export function buildRequestReceivedEmail(p = {}) {
+  const cancellation = p.type === "cancellation";
+  const orderNumber = oneLine(p.orderNumber);
+  const firstName = oneLine(p.firstName);
+  const intro = cancellation
+    ? `We've received your request to cancel order #${orderNumber}.`
+    : `We've received your request to return items from order #${orderNumber}.`;
+  const next = cancellation
+    ? [
+        "We'll check your order and confirm the cancellation by email. The cancellation is final only once we confirm it.",
+        "Orders cancelled within 24 hours of being placed, before they're handed to the delivery service, are cancelled free of charge. Later requests are subject to our approval.",
+        ...(p.paid ? ["Once we confirm, your payment is refunded to your original payment method, normally within 3 business days. Your bank may take another 5–10 business days to show it."] : []),
+      ]
+    : [
+        "We'll review your request and email you the return instructions. Please don't send anything back before that — unapproved shipments may not be accepted.",
+        "Once the items arrive and are checked, the refund goes back to your original payment method.",
+      ];
+  const reason = String(p.reason || "").trim();
+  const accountUrl = `${getPublicUrl()}/account`;
+  const subject = cancellation
+    ? `We received your cancellation request — order #${orderNumber}`
+    : `We received your return request — order #${orderNumber}`;
+
+  const text = [
+    `Hi ${firstName || "there"},`,
+    ``,
+    intro,
+    ``,
+    ...itemsText(p.items),
+    ...(reason ? [``, `Your note: ${reason}`] : []),
+    ``,
+    `What happens next:`,
+    ...next.map((line) => `- ${line}`),
+    ``,
+    `Your orders: ${accountUrl}`,
+    `Questions? Just reply to this email.`,
+    ``,
+    `— Urban Phoenix`,
+  ].join("\n");
+
+  const html = brandedEmail({
+    preheader: intro,
+    eyebrow: cancellation ? "Cancellation request" : "Return request",
+    heading: "Request received",
+    bodyHtml: `
+      ${para(escapeHtml(`Hi ${firstName || "there"},`))}
+      ${para(escapeHtml(intro))}
+      ${sectionTitle(cancellation ? "Your order" : "Items to return")}
+      ${simpleItemsHtml(p.items)}
+      ${reason ? `${sectionTitle("Your note")}${quoteHtml(reason)}` : ""}
+      ${sectionTitle("What happens next")}
+      ${next.map((line) => para(escapeHtml(line))).join("")}`,
+    cta: { url: accountUrl, label: "View my orders" },
+    note: "Questions? Just reply to this email.",
+  });
+
+  return { subject: oneLine(subject), text, html };
+}
+
+export async function sendRequestReceivedEmail(p = {}) {
+  if (!isConfigured) return { sent: false, reason: "unconfigured" };
+  if (!p.to) return { sent: false, reason: "no-recipient" };
+  const { subject, text, html } = buildRequestReceivedEmail(p);
+  return deliver({ from: formatSender("support"), to: p.to, replyTo: EMAIL_SENDERS.support.email, subject, text, html }, `${p.type === "cancellation" ? "cancellation" : "return"} request received (#${oneLine(p.orderNumber)})`);
+}
+
+// New review waiting for approval (reviews stay hidden until published).
+// Payload: { to, productName, rating, body, author, email, photos }.
+export function buildReviewAdminAlertEmail(p = {}) {
+  const rating = Math.max(1, Math.min(5, Math.round(Number(p.rating) || 0)));
+  const stars = `${"★".repeat(rating)}${"☆".repeat(5 - rating)}`;
+  const product = oneLine(p.productName) || "a product";
+  const author = oneLine(p.author) || oneLine(p.email) || "A customer";
+  const photos = Number(p.photos) || 0;
+  const adminUrl = `${getPublicUrl()}/admin/reviews`;
+  const body = String(p.body || "").trim();
+  const text = [
+    `New review waiting for approval`,
+    ``,
+    `Product: ${product}`,
+    `Rating: ${stars} (${rating}/5)`,
+    `By: ${author} <${oneLine(p.email)}> — verified buyer`,
+    photos ? `Photos: ${photos}` : null,
+    ``,
+    body,
+    ``,
+    `It stays hidden on the site until you publish it: ${adminUrl}`,
+  ].filter((line) => line !== null).join("\n");
+  const html = brandedEmail({
+    preheader: `${stars} ${product} — ${oneLine(body).slice(0, 80)}`,
+    eyebrow: "Review to approve",
+    heading: `${author} reviewed ${product}`,
+    bodyHtml: `
+      ${infoBox([["Product", escapeHtml(product)], ["Rating", escapeHtml(`${stars} ${rating}/5`)], ["Photos", escapeHtml(String(photos))]])}
+      ${sectionTitle("Review")}
+      ${quoteHtml(body)}
+      ${para(`<span style="color:${C.muted};">It stays hidden on the site until you publish it.</span>`)}`,
+    cta: { url: adminUrl, label: "Review in admin" },
+    note: "Reply to this email to write to the reviewer directly.",
+    signoff: false,
+  });
+  return { subject: oneLine(`New review to approve — ${product} — ${stars}`), text, html };
+}
+
+export async function sendReviewAdminAlert(p = {}) {
+  if (!isConfigured) return { sent: false, reason: "unconfigured" };
+  if (!p.to) return { sent: false, reason: "no-recipient" };
+  const { subject, text, html } = buildReviewAdminAlertEmail(p);
+  return deliver({ from: formatSender("support"), to: p.to, replyTo: p.email || undefined, subject, text, html }, "review alert");
+}
+
+// A customer paid but no order could be created (payment services in
+// server/payment/). Payload: { to, provider, problem ('order-not-created' |
+// 'amount-mismatch'), reference, providerTransactionId, charged, expected,
+// customer, error, retrying }.
+export function buildPaymentProblemAlertEmail(p = {}) {
+  const providerLabel = PROVIDER_LABELS[p.provider] || oneLine(p.provider) || "Payment";
+  const refundPlace = REFUND_PLACES[p.provider] || "the payment provider";
+  const mismatch = p.problem === "amount-mismatch";
+  const what = mismatch
+    ? "A customer paid, but the amount the bank reports doesn't match the order, so no order was created."
+    : "A customer paid, but the order could not be created automatically.";
+  const steps = [
+    `Find the payment in ${refundPlace} using the reference below.`,
+    "Then either create the order for the customer yourself, or refund the payment — and reply to this email to let the customer know.",
+    ...(p.retrying ? ["The site keeps retrying for about 3 hours: if an order for this customer appears in Admin → Orders, nothing else is needed."] : []),
+  ];
+  const customer = p.customer || {};
+  const name = oneLine(`${customer.firstName || ""} ${customer.lastName || ""}`) || oneLine(customer.email) || "unknown customer";
+  const adminUrl = `${getPublicUrl()}/admin/orders`;
+  const rows = [
+    ["Reference", escapeHtml(oneLine(p.providerTransactionId) || "—")],
+    ["Payment no.", escapeHtml(oneLine(p.reference) || "—")],
+    ["Charged", escapeHtml(p.charged !== undefined && p.charged !== null ? fmtAmd(p.charged) : "—")],
+    ...(mismatch ? [["Expected", escapeHtml(fmtAmd(p.expected))]] : []),
+  ];
+  const text = [
+    `ACTION NEEDED — ${providerLabel} payment without an order`,
+    ``,
+    what,
+    ``,
+    `${providerLabel} reference: ${oneLine(p.providerTransactionId) || "—"}`,
+    `Payment no.: ${oneLine(p.reference) || "—"}`,
+    `Charged: ${p.charged !== undefined && p.charged !== null ? fmtAmd(p.charged) : "—"}`,
+    mismatch ? `Expected: ${fmtAmd(p.expected)}` : null,
+    `Customer: ${name} <${oneLine(customer.email)}>${customer.phone ? ` ${oneLine(customer.phone)}` : ""}`,
+    p.error ? `Error: ${oneLine(p.error)}` : null,
+    ``,
+    `What to do:`,
+    ...steps.map((step, i) => `${i + 1}. ${step}`),
+    ``,
+    adminUrl,
+  ].filter((line) => line !== null).join("\n");
+  const html = brandedEmail({
+    preheader: what,
+    eyebrow: "Action needed",
+    heading: `${providerLabel} payment without an order`,
+    bodyHtml: `
+      ${para(escapeHtml(what))}
+      ${infoBox(rows)}
+      ${sectionTitle("Customer")}
+      ${customerHtml(customer)}
+      ${p.error ? `${sectionTitle("Error")}${quoteHtml(oneLine(p.error))}` : ""}
+      ${sectionTitle("What to do")}
+      ${stepsHtml(steps)}`,
+    cta: { url: adminUrl, label: "Open orders" },
+    note: "Reply to this email to write to the customer directly.",
+    signoff: false,
+  });
+  return { subject: oneLine(`ACTION NEEDED: ${providerLabel} payment without an order — ${oneLine(p.reference)}`), text, html };
+}
+
+export async function sendPaymentProblemAlert(p = {}) {
+  if (!isConfigured) return { sent: false, reason: "unconfigured" };
+  if (!p.to) return { sent: false, reason: "no-recipient" };
+  const { subject, text, html } = buildPaymentProblemAlertEmail(p);
+  return deliver({ from: formatSender("orders"), to: p.to, replyTo: p.customer?.email || undefined, subject, text, html }, `payment problem alert (${oneLine(p.provider)} ${oneLine(p.reference)})`);
 }

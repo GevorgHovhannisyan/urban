@@ -18,6 +18,7 @@ import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { get, all, run, toJson, fromJson } from '../db.mjs';
 import { validateOrderDraft, completePayment } from '../order-api.mjs';
 import * as arca from './providers/arca.mjs';
+import { alertPaymentProblem } from './paymentAlerts.mjs';
 
 const PENDING_TYPE = 'arca';
 const PROVIDER = 'arca';
@@ -149,6 +150,15 @@ async function syncWithArca(pendingId) {
       // Can't happen with an amount we registered ourselves — never turn it
       // into an order automatically; it needs a human look.
       console.error(`[arca] order ${pending.id} PAID with unexpected amount ${status.amount} (currency ${status.currency}); expected ${arca.toMinorUnits(stored.payment.amount)} AMD minor units — NOT creating the order, check it manually`);
+      await alertPaymentProblem({
+        provider: PROVIDER,
+        reference: pending.id,
+        providerTransactionId: pending.paymentIntentId,
+        problem: 'amount-mismatch',
+        charged: Number.isFinite(status.amount) ? status.amount / 100 : null,
+        expected: stored.payment.amount,
+        customer: stored.customer,
+      });
       return 'failed';
     }
 
@@ -167,6 +177,16 @@ async function syncWithArca(pendingId) {
     });
     if (result.status !== 201) {
       console.error(`[arca] order ${pending.id} paid (ArCa orderId ${pending.paymentIntentId}) but the order could not be created: ${result.body?.error || result.status}`);
+      await alertPaymentProblem({
+        provider: PROVIDER,
+        reference: pending.id,
+        providerTransactionId: pending.paymentIntentId,
+        problem: 'order-not-created',
+        charged: payment.amount,
+        customer: stored.customer,
+        error: result.body?.error || `HTTP ${result.status}`,
+        retrying: true, // reconcilePendingArcaPayments() keeps trying for ~3 hours
+      });
       return 'processing';
     }
 

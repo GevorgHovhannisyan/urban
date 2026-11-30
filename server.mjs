@@ -19,7 +19,8 @@ import {
   isArcaConfigured,
   reconcilePendingArcaPayments,
 } from "./server/payment/arcaService.mjs";
-import { describeSmtpConfig } from "./server/mailer.mjs";
+import { describeSmtpConfig, describeAdminAlerts } from "./server/mailer.mjs";
+import { processDueEmails, purgeOldEmails } from "./server/notifications.mjs";
 import { retryPendingConfirmationEmails } from "./server/order-api.mjs";
 import { describeHdmConfig } from "./server/hdm/config.mjs";
 import { startHdmWorker } from "./server/hdm/fiscalService.mjs";
@@ -49,6 +50,10 @@ console.log(`Payment: ${describeArcaConfig().message}`);
 // logs the App Password itself, just whether SMTP_HOST/PORT/USER/PASS are
 // present.
 console.log(`SMTP: ${describeSmtpConfig().message}`);
+// Where alerts about customer actions go (ADMIN_NOTIFY_EMAILS) — warns when
+// that is the sending mailbox itself, which Gmail files under Sent only.
+const adminAlerts = describeAdminAlerts();
+(adminAlerts.status === "configured" ? console.log : console.warn)(`Alerts: ${adminAlerts.message}`);
 // Electronic cash register (ՀԴՄ): names/presence only, never the passphrase.
 console.log(`HDM: ${describeHdmConfig().message}`);
 // Production runs on DigitalOcean, which blocks outgoing SMTP (465/587), so
@@ -111,6 +116,21 @@ const retryConfirmationEmails = () =>
     .catch((error) => console.error("[mail] confirmation retry sweep failed:", error));
 setTimeout(retryConfirmationEmails, 60 * 1000).unref();
 setInterval(retryConfirmationEmails, 5 * 60 * 1000).unref();
+
+// Email outbox (server/notifications.mjs): sends queued emails about customer
+// actions (return/cancellation requests, reviews to approve, payment
+// problems) and retries failed ones with backoff. Every minute, starting at
+// boot so anything queued before a restart goes out right away; old rows are
+// purged once an hour.
+const sendDueEmails = () =>
+  processDueEmails()
+    .then(({ sent, retry, failed }) => {
+      if (sent || retry || failed) console.log(`[outbox] ${sent} sent, ${retry} will retry, ${failed} gave up`);
+    })
+    .catch((error) => console.error("[outbox] sweep failed:", error));
+setTimeout(sendDueEmails, 5 * 1000).unref();
+setInterval(sendDueEmails, 60 * 1000).unref();
+setInterval(() => purgeOldEmails().catch((error) => console.error("[outbox] purge failed:", error)), 60 * 60 * 1000).unref();
 
 // Fiscal receipts (ՀԴՄ): sends pending receipts, recovers tasks interrupted
 // by a restart, reconciles unknown results and retries receipt emails —

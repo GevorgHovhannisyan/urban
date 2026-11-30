@@ -39,3 +39,14 @@ export function isReturnWindowOpen(order, now = new Date()) {
   const deadline = returnDeadline(order);
   return !deadline || now <= deadline;
 }
+
+// Cancellation (Order Cancellation Policy in src/data/legalPolicies.js): a
+// customer can ask to cancel any order that hasn't been handed to the
+// delivery service yet. Whether it's free (first 24 hours) or needs the
+// store's approval is decided by the store, not here. Shared by the server
+// (returns-api.mjs) and the account page (AccountOrders.jsx).
+const CANCELLABLE_STATUSES = new Set(['payment_pending', 'confirmed', 'processing']);
+
+export function isCancellable(order) {
+  return Boolean(order) && CANCELLABLE_STATUSES.has(order.status);
+}

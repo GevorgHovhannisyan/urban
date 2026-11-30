@@ -10,6 +10,7 @@ import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { get, run, toJson, fromJson } from '../db.mjs';
 import { validateOrderDraft, completePayment } from '../order-api.mjs';
 import * as idram from './providers/idram.mjs';
+import { alertPaymentProblem } from './paymentAlerts.mjs';
 
 const PENDING_TYPE = 'idram';
 const PROVIDER = 'idram';
@@ -166,6 +167,15 @@ async function confirm(params) {
     // Not answering "OK" makes Idram email IDRAM_EMAIL / the merchant email,
     // so a paid-but-unfulfillable bill is never silently lost.
     console.error(`[idram] bill ${billNo} paid (trans ${transId}) but the order could not be created: ${result.body?.error || result.status}`);
+    await alertPaymentProblem({
+      provider: PROVIDER,
+      reference: billNo,
+      providerTransactionId: transId,
+      problem: 'order-not-created',
+      charged: payment.amount,
+      customer: draft.customer,
+      error: result.body?.error || `HTTP ${result.status}`,
+    });
     return refuse('Order could not be completed', 500);
   }
 

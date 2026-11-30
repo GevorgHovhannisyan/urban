@@ -5,6 +5,8 @@ import AdminLayout, { Badge, Button } from '../components/AdminLayout';
 import Modal from '../components/Modal';
 
 const STATUS_TONE = { requested: 'warn', approved: 'success', rejected: 'neutral', refunded: 'success' };
+const TYPE_LABELS = { return: 'Return', cancellation: 'Cancellation' };
+const FILTERS = [['all', 'All'], ['cancellation', 'Cancellations'], ['return', 'Returns']];
 
 export default function AdminReturns({ onNavigate }) {
   const { adminFetch } = useAdminAuth();
@@ -12,6 +14,9 @@ export default function AdminReturns({ onNavigate }) {
   const [returns, setReturns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState(null);
+  const [filter, setFilter] = useState('all');
+  const shown = returns.filter((r) => filter === 'all' || (r.type || 'return') === filter);
+  const openCount = returns.filter((r) => r.status === 'requested').length;
 
   const load = () => {
     setLoading(true);
@@ -26,7 +31,7 @@ export default function AdminReturns({ onNavigate }) {
   const setStatus = async (id, status) => {
     try {
       await adminFetch(`/returns/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status }) });
-      toast('Return request updated.');
+      toast('Request updated.');
       setReturns((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
       setDetail((prev) => (prev?.id === id ? { ...prev, status } : prev));
     } catch (err) {
@@ -35,7 +40,12 @@ export default function AdminReturns({ onNavigate }) {
   };
 
   return (
-    <AdminLayout section="returns" onNavigate={onNavigate} title="Returns" subtitle={`${returns.length} request(s)`}>
+    <AdminLayout section="returns" onNavigate={onNavigate} title="Returns & cancellations" subtitle={`${returns.length} request(s) · ${openCount} waiting for you`}>
+      <div className="flex flex-wrap gap-2 mb-4">
+        {FILTERS.map(([value, label]) => (
+          <Button key={value} variant={filter === value ? 'primary' : 'secondary'} onClick={() => setFilter(value)}>{label}</Button>
+        ))}
+      </div>
       {loading ? (
         <p className="text-white/40 text-sm">Loading…</p>
       ) : (
@@ -43,6 +53,7 @@ export default function AdminReturns({ onNavigate }) {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-white/8 text-left text-[11px] font-mono uppercase tracking-widest text-white/40">
+                <th className="px-4 py-3">Type</th>
                 <th className="px-4 py-3">Order #</th>
                 <th className="px-4 py-3">Customer</th>
                 <th className="px-4 py-3">Items</th>
@@ -52,11 +63,12 @@ export default function AdminReturns({ onNavigate }) {
               </tr>
             </thead>
             <tbody>
-              {returns.length === 0 && (
-                <tr><td colSpan={6} className="px-4 py-10 text-center text-white/40">No return requests yet.</td></tr>
+              {shown.length === 0 && (
+                <tr><td colSpan={7} className="px-4 py-10 text-center text-white/40">No requests yet.</td></tr>
               )}
-              {returns.map((r) => (
+              {shown.map((r) => (
                 <tr key={r.id} className="border-b border-white/5 hover:bg-white/[0.02]">
+                  <td className="px-4 py-3"><Badge tone={r.type === 'cancellation' ? 'warn' : 'neutral'}>{TYPE_LABELS[r.type] || 'Return'}</Badge></td>
                   <td className="px-4 py-3 font-mono">{r.orderNumber}</td>
                   <td className="px-4 py-3 text-white/70">{r.customerEmail}</td>
                   <td className="px-4 py-3 text-white/60">{r.items.length} item(s)</td>
@@ -75,7 +87,7 @@ export default function AdminReturns({ onNavigate }) {
       <Modal
         open={Boolean(detail)}
         onClose={() => setDetail(null)}
-        title={detail ? `Return — Order ${detail.orderNumber}` : ''}
+        title={detail ? `${TYPE_LABELS[detail.type] || 'Return'} — Order ${detail.orderNumber}` : ''}
         footer={<Button variant="secondary" onClick={() => setDetail(null)}>Close</Button>}
       >
         {detail && (
@@ -107,10 +119,22 @@ export default function AdminReturns({ onNavigate }) {
                   </Button>
                 ))}
               </div>
+              {detail.type === 'cancellation' ? (
+                <ol className="text-[11px] text-white/50 mt-3 leading-relaxed list-decimal pl-4 space-y-1">
+                  <li>If the order hasn't been handed to the delivery service, open Orders and set it to <strong>Cancelled</strong> — the customer gets the cancellation email automatically.</li>
+                  <li>If it was paid, refund it in the bank portal (card) or Idram, then set Payment to <strong>Refunded</strong> in Orders.</li>
+                  <li>Mark this request Approved / Refunded here — or Rejected, and reply to the customer by email.</li>
+                </ol>
+              ) : (
+                <ol className="text-[11px] text-white/50 mt-3 leading-relaxed list-decimal pl-4 space-y-1">
+                  <li>Approve or reject the request, and email the customer the return instructions.</li>
+                  <li>When the items are back, refund them in the bank portal (card) or Idram, then mark this request <strong>Refunded</strong>.</li>
+                </ol>
+              )}
               <p className="text-[11px] text-white/40 mt-2 leading-relaxed">
-                Marking a request "refunded" only updates this label — it does not automatically restore
-                inventory, reverse loyalty points, or issue a payment refund. Handle the actual product,
-                loyalty, and payment-provider refund separately.
+                Marking a request "refunded" only updates this label (and takes back the UP Society points for
+                the returned items) — it does not restore inventory or send money back. The payment refund itself
+                is done in the bank portal or Idram.
               </p>
             </div>
           </div>

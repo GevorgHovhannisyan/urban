@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isReturnWindowOpen } from '../../data/returnPolicy';
+import { isReturnWindowOpen, isCancellable } from '../../data/returnPolicy';
 import { useApp } from '../../context/AppContext';
 import { ListRowsSkeleton } from '../Skeleton';
 import Icon from '../Icon';
@@ -16,6 +16,12 @@ const STATUS_LABELS = {
 
 const RETURN_ELIGIBLE_STATUSES = new Set(['confirmed', 'processing', 'shipped', 'delivered']);
 
+// Customer requests (server/returns-api.mjs): a cancellation before the order
+// is shipped, a return after. Both email the store and the customer.
+const REQUEST_KIND_LABELS = { cancellation: 'Cancellation request', return: 'Return request' };
+const REQUEST_STATUS_LABELS = { requested: 'Requested', approved: 'Approved', rejected: 'Rejected', refunded: 'Refunded' };
+const REQUEST_ENDPOINTS = { cancellation: '/cancellation-requests', return: '/returns' };
+
 export default function AccountOrders({ onNavigate }) {
   const { accountFetch, formatMoney, navigate, user, t } = useApp();
   const [orders, setOrders] = useState([]);
@@ -23,9 +29,11 @@ export default function AccountOrders({ onNavigate }) {
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(null);
   const [returnRequests, setReturnRequests] = useState([]);
-  const [returnFormOrder, setReturnFormOrder] = useState(null);
+  // { orderId, type: 'cancellation' | 'return' } while the request form is open
+  const [requestForm, setRequestForm] = useState(null);
   const [returnReason, setReturnReason] = useState('');
   const [returnStatus, setReturnStatus] = useState('');
+  const [sentForOrder, setSentForOrder] = useState(null);
 
   useEffect(() => {
     accountFetch('/returns').then((r) => (r.ok ? r.json() : null)).then((d) => {
@@ -35,19 +43,27 @@ export default function AccountOrders({ onNavigate }) {
 
   const returnForOrder = (orderNumber) => returnRequests.find((r) => r.orderNumber === orderNumber && r.status !== 'rejected');
 
-  const submitReturn = async (order) => {
+  const openRequestForm = (order, type) => {
+    setRequestForm({ orderId: order.id, type });
+    setReturnReason('');
+    setReturnStatus('');
+    setSentForOrder(null);
+  };
+
+  const submitRequest = async (order, type) => {
     setReturnStatus('submitting');
     try {
-      const res = await accountFetch('/returns', {
+      const res = await accountFetch(REQUEST_ENDPOINTS[type], {
         method: 'POST',
         body: JSON.stringify({ orderNumber: order.orderNumber, reason: returnReason }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not submit return request.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || (type === 'cancellation' ? 'Could not submit cancellation request.' : 'Could not submit return request.'));
       setReturnRequests((prev) => [data.returnRequest, ...prev]);
-      setReturnFormOrder(null);
+      setRequestForm(null);
       setReturnReason('');
       setReturnStatus('');
+      setSentForOrder(order.id);
     } catch (err) {
       setReturnStatus(err.message);
     }
@@ -139,33 +155,53 @@ export default function AccountOrders({ onNavigate }) {
                   </a>
                 )}
                 {(() => {
-                  const existingReturn = returnForOrder(order.orderNumber);
-                  const eligible = RETURN_ELIGIBLE_STATUSES.has(order.status) && isReturnWindowOpen(order);
-                  if (existingReturn) {
-                    return <span className="text-[11px] font-mono uppercase tracking-widest text-accent">Return: {existingReturn.status}</span>;
-                  }
-                  if (eligible) {
+                  const existingRequest = returnForOrder(order.orderNumber);
+                  if (existingRequest) {
                     return (
-                      <button
-                        onClick={() => { setReturnFormOrder(order); setReturnReason(''); setReturnStatus(''); }}
-                        className="text-[11px] font-mono uppercase tracking-widest underline text-muted hover:text-fg"
-                      >
-                        Request return
-                      </button>
+                      <span className="text-[11px] font-mono uppercase tracking-widest text-accent">
+                        <span>{REQUEST_KIND_LABELS[existingRequest.type] || REQUEST_KIND_LABELS.return}</span>
+                        {' · '}
+                        <span>{REQUEST_STATUS_LABELS[existingRequest.status] || existingRequest.status}</span>
+                      </span>
                     );
                   }
-                  return null;
+                  // Not shipped yet → cancel; shipped/delivered → return.
+                  const type = isCancellable(order)
+                    ? 'cancellation'
+                    : RETURN_ELIGIBLE_STATUSES.has(order.status) && isReturnWindowOpen(order) ? 'return' : null;
+                  if (!type) return null;
+                  return (
+                    <button
+                      onClick={() => openRequestForm(order, type)}
+                      className="text-[11px] font-mono uppercase tracking-widest underline text-muted hover:text-fg"
+                    >
+                      {type === 'cancellation' ? 'Request cancellation' : 'Request return'}
+                    </button>
+                  );
                 })()}
               </div>
 
-              {returnFormOrder?.id === order.id && (
+              {sentForOrder === order.id && (
+                <p className="mt-3 text-xs text-accent" role="status">Request sent. We've emailed you a confirmation.</p>
+              )}
+
+              {requestForm?.orderId === order.id && (
                 <div className="mt-4 border border-border p-5 space-y-3">
-                  <p className="text-[11px] font-mono text-muted uppercase tracking-widest">Request a return for #{order.orderNumber}</p>
+                  <p className="text-[11px] font-mono text-muted uppercase tracking-widest">
+                    <span>{requestForm.type === 'cancellation' ? 'Cancel order' : 'Return items from order'}</span>{' '}
+                    <span translate="no">#{order.orderNumber}</span>
+                  </p>
+                  <p className="text-xs text-muted leading-relaxed">
+                    {requestForm.type === 'cancellation'
+                      ? 'Free of charge within 24 hours of placing the order, before it is handed to the delivery service. Later requests need our approval.'
+                      : "Please don't send anything back until we email you the return instructions."}
+                  </p>
                   <textarea
                     value={returnReason}
                     onChange={(e) => setReturnReason(e.target.value)}
-                    placeholder="Reason for return (optional)"
+                    placeholder={requestForm.type === 'cancellation' ? 'Reason for cancellation (optional)' : 'Reason for return (optional)'}
                     rows={3}
+                    maxLength={500}
                     className="up-input w-full"
                   />
                   {returnStatus && returnStatus !== 'submitting' && (
@@ -173,14 +209,14 @@ export default function AccountOrders({ onNavigate }) {
                   )}
                   <div className="flex gap-3">
                     <button
-                      onClick={() => submitReturn(order)}
+                      onClick={() => submitRequest(order, requestForm.type)}
                       disabled={returnStatus === 'submitting'}
                       className="btn-primary px-6 py-2.5 text-[11px] font-mono uppercase tracking-widest disabled:opacity-50"
                     >
                       {returnStatus === 'submitting' ? 'Submitting…' : 'Submit request'}
                     </button>
                     <button
-                      onClick={() => setReturnFormOrder(null)}
+                      onClick={() => setRequestForm(null)}
                       className="text-[11px] font-mono uppercase tracking-widest text-muted hover:text-fg"
                     >
                       Cancel
